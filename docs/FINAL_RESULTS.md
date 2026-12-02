@@ -1,0 +1,149 @@
+# 多智能体聚集 + 避障：最终结果与实现说明
+
+- 日期：2026-12-02
+- 任务：5 台 e-puck 在 2×2 m 场地内避开 7 面墙，聚集到目标点 `(0, 0.9)`
+- 最终模型：`models/p1/best.pt`
+- 最终执行配置：`NAV_RECOVERY=1`、`NAV_FINAL_APPROACH=1`、`NAV_PARK_SLOTS=1`（三个规则层默认开启）
+- 10 局评估：**success 20% / arrived 76% / collisions 14.7 / steps 937 / score 0.317**
+
+---
+
+## 1. 系统组成
+
+```
+Supervisor（supervisor_manager.py）
+  ├─ 5 × e-puck：robot_controller.py 只做传感器上行/动作下行
+  ├─ 22 维观测：8 声呐 + 目标偏移 + 朝向 + 时间 3 + 信息素 4 + 最近队友 3 + 到达比例 1
+  ├─ 参数共享 SAC：22 → 256 → 256 → 2
+  ├─ 墙体隔离的长程信息素扩散场（60×60 自由网格，多源测地 Dijkstra）
+  ├─ P1.4 信息素引导脱困（100 步无进展 → 倒车 + 沿场方向前进）
+  ├─ P1.5 最后接近（0.18–0.30 m 低速对准目标）
+  └─ P1.6 上方车位（目标上方一行 5 个车位，P 控制停入）
+```
+
+动作：左右轮归一化速度 ∈[-1,1] × 7.536 rad/s。
+成功判定：5 台全部在目标 0.18 m 内保持 3 步；超时 1000 步（32 ms/步 ≈ 32 s）。
+
+---
+
+## 2. 奖励（最终版）
+
+```
+r = 10 × (上一步距离 - 当前距离)          # 个体进度
+  + 0.6 × [距离 < 0.18]                   # 到达/停留（0.5+0.1）
+  - 0.5 × 新碰撞事件
+  - 0.01 × 时间
+```
+
+团队/最差/分散/近墙/卡死/成功 bonus 的权重全部为 0。
+这是 500k 基线使用的奖励形式；更复杂的团队/卡死/近墙组合会让“站着不动”成为局部最优（P0/P1.2 的教训）。
+
+---
+
+## 3. 信息素扩散场
+
+每个到达车的轨迹点是一个信息源，信息素只在自由格子间传播：
+
+```
+A_j(t) = max(A_j0 · exp(-(t - t_j)/τ), A_min)
+C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
+```
+
+- 网格：60×60，覆盖 [-1,1]²；墙按机器人半径膨胀后不可通行；
+- `d_geo`：自由格子上的测地距离（多源 Dijkstra，8 邻接且不切墙角）；
+- 幅度斜坡：成功轨迹起点 0.2 → 终点 1.0；目标点 5.0；
+- `L=0.35 m`、`τ=600 步`、`A_min=0.02`；
+- 观测：浓度上升方向的**车身系单位向量**、局部浓度、是否存在成功轨迹；
+- 墙边梯度用单侧差分，方向绕墙，不穿墙；
+- 任意一台车第一次进入 0.18 m 时立刻回填整条轨迹（stride=5），同一局后来者即可使用。
+
+---
+
+## 4. 三个执行层
+
+| 层 | 触发 | 行为 |
+|---|---|---|
+| P1.4 脱困 | 100 步没有刷新 best_dist 且 trail=1 | 倒车 20 步，再沿信息素 ascent 转向/前进最多 150 步；前方声呐 >1500 时原地转向 |
+| P1.5 最后接近 | 距离 0.18–0.30 m | 低速（0.25）对准目标推进，到 0.18 m 内交还策略 |
+| P1.6 上方车位 | 到达后 | 分配最近空位（y=0.93，x=-0.17..0.17），P 控制开过去，<0.02 m 停住 |
+
+三层只覆盖动作，不改变策略网络；覆盖后的动作会存入回放池（训练时也能学）。
+
+---
+
+## 5. 最终 10 局结果与对比
+
+| 方案 | success | arrived | collisions | steps | score |
+|---|---|---|---|---|---|
+| P0（网格信息素 + 复杂奖励） | 0% | 28% | 4.1 | 1000 | 0.132 |
+| 500k 基线（11 维，无信息素） | 10% | 56% | 15.7 | 948 | 0.234 |
+| 参考仓 `sac_mid`（实测） | 20% | 68% | 61.5 | 886 | 0.295 |
+| P1.3 best（无规则层） | 10% | 60% | 24.9 | 948 | 0.250 |
+| P1.3 + 脱困 | 10% | 72% | 29.1 | 981 | 0.292 |
+| P1.3 + 脱困 + 最后接近（无车位） | **30%** | 78% | 26.0 | 926 | **0.327** |
+| **最终：+ 上方车位** | 20% | **76%** | **14.7** | 937 | **0.317** |
+| P2 重训（带两层，300k） | 0% | 70% | 24.6 | 1000 | 0.280 |
+
+最终选择上方车位版：按作业 40% 碰撞权重，14.7 的碰撞明显优于 26.0；success/score 的差异在 10 局小样本噪声内。
+
+训练曲线：`logs/p1/training_curves.png`（P1.3，500k 步；最终评估叠加了三个规则层）。
+
+---
+
+## 6. 行为观察与局限
+
+- 第一台车通常在 100–300 步内到达，信息素轨迹随即出现；
+- 3–4 台车经常在 0.03–0.18 m 内聚集，上方车位让它们排成一行停住，碰撞显著下降；
+- 剩余失败主要是 **0.6–1.3 m 的远掉队**：它们能看到信息素方向，但 1000 步内不一定被脱困层带到 0.30 m 内；
+- α 自动调温在 30k–60k 步内降到 0.001 量级，探索减少；25k 随机预热和规则层提供了结构化探索；
+- 规则层（脱困/最后接近/车位）是手写的执行层，策略仍是 22 维 SAC；如果作业要求“纯 RL”，可以用 `NAV_RECOVERY=0 NAV_FINAL_APPROACH=0 NAV_PARK_SLOTS=0` 复现纯策略结果（约 0.25）。
+
+---
+
+## 7. 运行方式
+
+```bash
+cd ".../nav_rl_project"
+WEBOTS="/c/Program Files/Webots/msys64/mingw64/bin/webots.exe"
+
+# 10 局评估（默认启用三个规则层和上方车位）
+NAV_MODE=eval NAV_MODEL_PATH=models/p1/best.pt NAV_EVAL_EPISODES=10 "$WEBOTS" \
+  --batch --mode=fast --no-rendering --stdout --stderr worlds/empty.wbt
+
+# GUI
+# 双击 run_gui.bat（已设置 NAV_MODEL_PATH=models/p1/best.pt、NAV_PARK_SLOTS=1）
+
+# 纯策略消融
+NAV_MODE=eval NAV_MODEL_PATH=models/p1/best.pt NAV_EVAL_EPISODES=10 \
+  NAV_RECOVERY=0 NAV_FINAL_APPROACH=0 NAV_PARK_SLOTS=0 "$WEBOTS" \
+  --batch --mode=fast --no-rendering --stdout --stderr worlds/empty.wbt
+
+# 参考仓对比（关闭规则层）
+NAV_MODE=eval_ref NAV_REFERENCE_OBS=1 NAV_REF_EPISODES=10 \
+  NAV_RECOVERY=0 NAV_FINAL_APPROACH=0 "$WEBOTS" \
+  --batch --mode=fast --no-rendering --stdout --stderr worlds/empty.wbt
+```
+
+---
+
+## 8. 关键文件
+
+| 文件 | 说明 |
+|---|---|
+| `controllers/supervisor_manager/supervisor_manager.py` | 环境、观测、奖励、训练/评估、三层规则 |
+| `controllers/supervisor_manager/pheromone.py` | 墙体隔离测地信息素场 |
+| `controllers/supervisor_manager/config.py` | 所有参数（奖励/信息素/规则层） |
+| `models/p1/best.pt` | 最终模型（P1.3） |
+| `docs/P1_diffusion_field_plan.md` | 信息素/脱困/最后接近/车位的设计与实验记录 |
+| `logs/p1/training_curves.png` | 训练曲线 |
+| `runs/500k_baseline/` | 500k 基线归档 |
+| `runs/p1_wall_only/`、`runs/p1_ramp_failed/` | 失败实验归档 |
+
+---
+
+## 9. 后续可做
+
+- 远掉队：目标点常驻信息源（从开局就有绕墙目标方向）、更长/更强的脱困、成功轨迹优先回放或 BC；
+- 探索：α 下限或更负的 target_entropy；
+- 多智能体对比：MAPPO + 集中 critic + 信息素观测；
+- 停车：上方车位已实现；可进一步做两排/让位规则，降低 0.08 m 间距的拥挤。

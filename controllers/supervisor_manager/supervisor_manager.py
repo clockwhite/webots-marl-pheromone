@@ -1,0 +1,1187 @@
+"""多智能体聚集 + 避障任务的 Supervisor 环境与训练入口。
+
+架构（与参考仓一致）：
+    Supervisor 负责环境、观测、奖励和策略推理；
+    5 台 e-puck 的 robot_controller 只做“传感器上行 / 动作下行”的透传。
+
+运行方式（必须由 Webots 启动）：
+    # 1. 冒烟测试：随机动作
+    NAV_MODE=smoke NAV_SMOKE_STEPS=100 webots --batch --mode=fast --no-rendering worlds/empty.wbt
+
+    # 2. 短训练自检
+    NAV_MODE=train NAV_MAX_TRAIN_STEPS=500 NAV_RANDOM_STEPS=100 NAV_EVAL_EVERY=250 \
+        webots --batch --mode=fast --no-rendering worlds/empty.wbt
+
+    # 3. 正式训练
+    NAV_MODE=train webots --batch --mode=fast --no-rendering worlds/empty.wbt
+
+    # 4. 评估（读取 models/saved/latest.pt）
+    NAV_MODE=eval webots --batch --mode=fast --no-rendering worlds/empty.wbt
+"""
+
+import csv
+import os
+import sys
+import time
+import traceback
+from collections import deque
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from controller import Supervisor
+
+import config as C
+from pheromone import PheromoneField
+from replay_buffer import ReplayBuffer
+from sac import SAC
+from utils import ensure_dir, wrap_to_pi
+
+
+class EpuckEnv:
+    """把 Webots 世界包装成 5 智能体、共享策略的 Gym 风格环境。"""
+
+    def __init__(self):
+        self.supervisor = Supervisor()
+        self.timestep = int(self.supervisor.getBasicTimeStep())
+        self.rng = np.random.default_rng(C.SEED)
+
+        self.episode = 0
+        self.steps = 0
+        self.hold = 0
+        self.episode_collisions = 0
+        self.in_contact = np.zeros(C.NUM_ROBOTS, dtype=bool)
+        self.parked = np.zeros(C.NUM_ROBOTS, dtype=bool)
+        self.arrival_hold = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
+        self.stuck_flags = np.zeros(C.NUM_ROBOTS, dtype=np.float32)
+        self.position_history = deque(maxlen=C.STUCK_WINDOW)
+        self.prev_dist = np.zeros(C.NUM_ROBOTS, dtype=np.float32)
+        self.sonar = np.zeros((C.NUM_ROBOTS, C.SONAR_COUNT), dtype=np.float32)
+        self.last_collision_flags = np.zeros(C.NUM_ROBOTS, dtype=np.float32)
+        self.closed = False
+
+        # P0：信息素与时间/队友特征
+        self.obs_dim = C.REF_OBS_DIM if C.REFERENCE_OBS else C.OBS_DIM
+        self.pheromone = PheromoneField(
+            size=C.PHEROMONE_GRID_SIZE,
+            half_extent=C.PHEROMONE_HALF_EXTENT,
+            length_scale=C.PHEROMONE_LENGTH_SCALE,
+            time_constant=C.PHEROMONE_TIME_CONSTANT,
+            min_amplitude=C.PHEROMONE_MIN_AMPLITUDE,
+            max_sources=C.PHEROMONE_MAX_SOURCES,
+            robot_radius=C.ROBOT_RADIUS,
+            refresh_every=C.PHEROMONE_REFRESH_EVERY,
+        )
+        self.trajectories = [[] for _ in range(C.NUM_ROBOTS)]
+        self.best_dist = np.full(C.NUM_ROBOTS, np.inf, dtype=np.float64)
+        self.no_progress = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
+        self.pos_history_50 = deque(maxlen=C.DISPLACEMENT_WINDOW)
+        self.success_trail_exists = False
+        self.first_success_step = -1
+        self.stuck_events = 0
+        self.stuck_prev = np.zeros(C.NUM_ROBOTS, dtype=bool)
+        self.arrived_once = np.zeros(C.NUM_ROBOTS, dtype=bool)
+
+        # P1.4 信息素引导脱困状态机
+        self.recovery_phase = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
+        self.recovery_timer = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
+        self.recovery_events = 0
+
+        # P1.6 上方车位
+        self.slot_assignments = np.full(C.NUM_ROBOTS, -1, dtype=np.int32)
+        self.slot_occupied = np.zeros(len(C.PARK_SLOT_XS), dtype=bool)
+
+        self._refresh_nodes()
+        self._init_comm()
+        self._flush_receivers()
+
+    # ------------------------------------------------------------------ 节点 / 通信
+    def _refresh_nodes(self):
+        self.robots = [
+            self.supervisor.getFromDef(f"{C.ROBOT_DEF_PREFIX}{i}") for i in range(C.NUM_ROBOTS)
+        ]
+        self.walls = [
+            self.supervisor.getFromDef(f"{C.WALL_DEF_PREFIX}{i}") for i in range(C.NUM_WALLS)
+        ]
+        missing = [f"e-puck{i}" for i, n in enumerate(self.robots) if n is None]
+        missing += [f"wall{i}" for i, n in enumerate(self.walls) if n is None]
+        if missing:
+            raise RuntimeError(f"world 中找不到这些 DEF 节点: {missing}")
+
+    def _init_comm(self):
+        self.comm = []
+        for i in range(C.NUM_ROBOTS):
+            emitter = self.supervisor.getDevice(f"emitter{i}")
+            receiver = self.supervisor.getDevice(f"receiver{i}")
+            emitter.setChannel(i)
+            receiver.setChannel(i)
+            receiver.enable(self.timestep)
+            self.comm.append({"emitter": emitter, "receiver": receiver})
+
+    def _flush_receivers(self):
+        for com in self.comm:
+            receiver = com["receiver"]
+            while receiver.getQueueLength() > 0:
+                receiver.nextPacket()
+
+    def close(self, status=0):
+        if not self.closed:
+            self.closed = True
+            self.supervisor.simulationQuit(status)
+
+    # ------------------------------------------------------------------ reset
+    def reset(self):
+        self.episode += 1
+        self.steps = 0
+        self.hold = 0
+        self.episode_collisions = 0
+        self.in_contact[:] = False
+        self.last_collision_flags[:] = 0.0
+        self.parked[:] = False
+        self.arrival_hold[:] = 0
+        self.stuck_flags[:] = 0.0
+        self.position_history.clear()
+
+        # P1 状态（信息素在墙随机化之后 reset，因为自由格子依赖墙的位置）
+        self.trajectories = [[] for _ in range(C.NUM_ROBOTS)]
+        self.best_dist[:] = np.inf
+        self.no_progress[:] = 0
+        self.pos_history_50.clear()
+        self.success_trail_exists = False
+        self.first_success_step = -1
+        self.stuck_events = 0
+        self.stuck_prev[:] = False
+        self.arrived_once[:] = False
+        self.recovery_phase[:] = 0
+        self.recovery_timer[:] = 0
+        self.recovery_events = 0
+        self.slot_assignments[:] = -1
+        self.slot_occupied[:] = False
+
+        # 手动重置，不用 simulationReset：后者会把 e-puck 控制器的
+        # receiver 状态一起重置，导致后续动作发不到机器人。
+        wall_xy = self._randomize_walls()
+        self.pheromone.reset(self._wall_geometry())
+        positions = self._sample_spawn_positions(wall_xy)
+        for i, robot in enumerate(self.robots):
+            robot.getField("translation").setSFVec3f(
+                [float(positions[i, 0]), float(positions[i, 1]), 0.0]
+            )
+            robot.getField("rotation").setSFRotation([0.0, 0.0, 1.0, 0.0])
+            try:
+                robot.resetPhysics()
+            except Exception:
+                robot.setVelocity([0.0] * 6)
+
+        if self.supervisor.step(self.timestep) == -1:
+            raise SystemExit
+        self._flush_receivers()
+
+        obs = self._read_obs()
+        self.prev_dist = self._distances(obs)
+        self.best_dist = self.prev_dist.astype(np.float64).copy()
+        self.no_progress[:] = 0
+
+        positions_now = np.asarray(
+            [robot.getPosition()[:2] for robot in self.robots], dtype=np.float64
+        )
+        self.pos_history_50.clear()
+        self.pos_history_50.append(positions_now.copy())
+        for i in range(C.NUM_ROBOTS):
+            self.trajectories[i].append(positions_now[i].copy())
+        return obs
+
+    def _randomize_walls(self):
+        """每局随机墙位（参考仓做法，局内墙保持静止），返回墙的 (x, y)。"""
+        layouts = [
+            ([0.58, 0.68, 0.48], -0.20),
+            ([0.57, 0.67, 0.48], 0.49),
+            ([0.58, 0.68, 0.48], 0.157),
+            ([-0.58, -0.68, -0.48], 0.05),
+            ([0.255, 0.355, 0.455], -0.69),
+            ([-0.59, -0.69, -0.48], 0.507),
+            ([0.02, 0.12, 0.22], 0.25),
+        ]
+        wall_xy = []
+        for wall, (xs, y) in zip(self.walls, layouts):
+            x = float(self.rng.choice(xs))
+            wall.getField("translation").setSFVec3f([x, float(y), 0.0])
+            wall_xy.append((x, float(y)))
+        return np.asarray(wall_xy, dtype=np.float32)
+
+    def _wall_geometry(self):
+        """Return [(x, y, yaw, half_x, half_y)] for the 7 walls."""
+        geometry = []
+        for wall in self.walls:
+            position = wall.getField("translation").getSFVec3f()
+            rotation = wall.getField("rotation").getSFRotation()
+            yaw = rotation[3] if rotation[2] >= 0 else -rotation[3]
+            geometry.append(
+                (position[0], position[1], yaw, C.WALL_HALF_X, C.WALL_HALF_Y)
+            )
+        return geometry
+
+    def _sample_spawn_positions(self, wall_xy):
+        """在 ±0.8 m 内撒点，并尽量避开墙和彼此。"""
+        positions = []
+        for _ in range(C.NUM_ROBOTS):
+            for _ in range(200):
+                candidate = self.rng.uniform(-0.8, 0.8, size=2)
+                if np.min(np.linalg.norm(wall_xy - candidate, axis=1)) < 0.15:
+                    continue
+                if positions and np.min(
+                    np.linalg.norm(np.asarray(positions) - candidate, axis=1)
+                ) < 0.10:
+                    continue
+                positions.append(candidate)
+                break
+            else:
+                positions.append(self.rng.uniform(-0.8, 0.8, size=2))
+        return np.asarray(positions, dtype=np.float32)
+
+    def _apply_recovery(self, actions):
+        """P1.4：连续无进展且已有成功轨迹时，沿信息素上升方向脱困。
+
+        阶段 1：倒车 RECOVERY_REVERSE_STEPS 步；
+        阶段 2：朝车身系 ascent 方向转向并前进，最多 RECOVERY_FORWARD_STEPS 步。
+        只覆盖动作，不改变策略网络；覆盖后的动作会存入回放池。
+        """
+        if not C.RECOVERY_ENABLED or not self.success_trail_exists:
+            return
+
+        goal = np.array([C.GOAL_X, C.GOAL_Y], dtype=np.float64)
+        for i, robot in enumerate(self.robots):
+            if self.parked[i]:
+                continue
+            if C.PARK_SLOTS_ENABLED and self.slot_assignments[i] >= 0:
+                self.recovery_phase[i] = 0
+                continue
+
+            position = robot.getPosition()
+            distance = float(np.linalg.norm(np.asarray(position[:2]) - goal))
+            if distance < C.ARRIVE_RADIUS:
+                self.recovery_phase[i] = 0
+                continue
+
+            if self.recovery_phase[i] == 0:
+                if self.no_progress[i] >= C.RECOVERY_TRIGGER_STEPS:
+                    self.recovery_phase[i] = 1
+                    self.recovery_timer[i] = C.RECOVERY_REVERSE_STEPS
+                    self.no_progress[i] = 0
+                    self.recovery_events += 1
+                else:
+                    continue
+
+            if self.recovery_phase[i] == 1:
+                actions[i] = [-0.5, -0.5]
+                self.recovery_timer[i] -= 1
+                if self.recovery_timer[i] <= 0:
+                    self.recovery_phase[i] = 2
+                    self.recovery_timer[i] = C.RECOVERY_FORWARD_STEPS
+                continue
+
+            concentration, ascent_x, ascent_y = self.pheromone.field_and_gradient(
+                position[0], position[1]
+            )
+            if concentration <= 1e-6:
+                self.recovery_phase[i] = 0
+                continue
+
+            yaw = self._heading(robot) * np.pi
+            cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
+            body_x = cos_yaw * ascent_x + sin_yaw * ascent_y
+            body_y = -sin_yaw * ascent_x + cos_yaw * ascent_y
+            theta = np.arctan2(body_y, body_x)
+            turn = float(np.clip(C.RECOVERY_TURN_GAIN * theta, -1.0, 1.0))
+
+            front = max(self.sonar[i][0], self.sonar[i][7])
+            if front > C.RECOVERY_FRONT_SONAR_THRESHOLD:
+                if abs(turn) < 0.1:
+                    turn = 0.6
+                actions[i] = [float(np.clip(-turn, -1.0, 1.0)), float(np.clip(turn, -1.0, 1.0))]
+            else:
+                actions[i] = [
+                    float(np.clip(C.RECOVERY_FORWARD_ACTION - turn, -1.0, 1.0)),
+                    float(np.clip(C.RECOVERY_FORWARD_ACTION + turn, -1.0, 1.0)),
+                ]
+
+            self.recovery_timer[i] -= 1
+            if self.recovery_timer[i] <= 0:
+                self.recovery_phase[i] = 0
+
+    def _apply_final_approach(self, actions):
+        """P1.5：离目标 0.18–0.30 m 时，低速对准目标并推进，收掉最后的几厘米。"""
+        if not C.FINAL_APPROACH_ENABLED:
+            return
+
+        goal = np.array([C.GOAL_X, C.GOAL_Y], dtype=np.float64)
+        for i, robot in enumerate(self.robots):
+            if self.parked[i] or self.recovery_phase[i] == 1:
+                continue
+            if C.PARK_SLOTS_ENABLED and self.slot_assignments[i] >= 0:
+                continue
+
+            position = robot.getPosition()
+            delta = goal - np.asarray(position[:2], dtype=np.float64)
+            distance = float(np.linalg.norm(delta))
+            if distance <= C.ARRIVE_RADIUS or distance > C.FINAL_APPROACH_RADIUS:
+                continue
+
+            yaw = self._heading(robot) * np.pi
+            cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
+            body_x = cos_yaw * delta[0] + sin_yaw * delta[1]
+            body_y = -sin_yaw * delta[0] + cos_yaw * delta[1]
+            theta = float(np.arctan2(body_y, body_x))
+            turn = float(
+                np.clip(C.FINAL_APPROACH_TURN_GAIN * theta, -1.0, 1.0)
+            )
+
+            front = max(self.sonar[i][0], self.sonar[i][7])
+            if front > C.FINAL_APPROACH_FRONT_SONAR:
+                actions[i] = [
+                    float(np.clip(-turn, -1.0, 1.0)),
+                    float(np.clip(turn, -1.0, 1.0)),
+                ]
+            else:
+                actions[i] = [
+                    float(
+                        np.clip(C.FINAL_APPROACH_ACTION - turn, -1.0, 1.0)
+                    ),
+                    float(
+                        np.clip(C.FINAL_APPROACH_ACTION + turn, -1.0, 1.0)
+                    ),
+                ]
+
+    def _assign_slots(self):
+        if not C.PARK_SLOTS_ENABLED:
+            return
+        goal = np.array([C.GOAL_X, C.GOAL_Y], dtype=np.float64)
+        for i, robot in enumerate(self.robots):
+            if self.slot_assignments[i] >= 0:
+                continue
+            position = np.asarray(robot.getPosition()[:2], dtype=np.float64)
+            if np.linalg.norm(position - goal) >= C.ARRIVE_RADIUS:
+                continue
+            free_slots = [
+                s
+                for s in range(len(C.PARK_SLOT_XS))
+                if not self.slot_occupied[s]
+            ]
+            if not free_slots:
+                continue
+            best = min(
+                free_slots,
+                key=lambda s: (position[0] - C.PARK_SLOT_XS[s]) ** 2
+                + (position[1] - C.PARK_SLOT_Y) ** 2,
+            )
+            self.slot_assignments[i] = best
+            self.slot_occupied[best] = True
+
+    def _apply_parking_slots(self, actions):
+        """P1.6：已到达车按最近空车位分配，P 控制开到目标上方一行后停住。"""
+        if not C.PARK_SLOTS_ENABLED:
+            return
+        self._assign_slots()
+        for i, robot in enumerate(self.robots):
+            slot = self.slot_assignments[i]
+            if slot < 0:
+                continue
+
+            target = np.array(
+                [C.PARK_SLOT_XS[slot], C.PARK_SLOT_Y], dtype=np.float64
+            )
+            position = np.asarray(robot.getPosition()[:2], dtype=np.float64)
+            delta = target - position
+            distance = float(np.linalg.norm(delta))
+
+            if distance < C.PARK_SLOT_TOLERANCE:
+                actions[i] = [0.0, 0.0]
+                continue
+
+            yaw = self._heading(robot) * np.pi
+            cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
+            body_x = cos_yaw * delta[0] + sin_yaw * delta[1]
+            body_y = -sin_yaw * delta[0] + cos_yaw * delta[1]
+            theta = float(np.arctan2(body_y, body_x))
+            turn = float(np.clip(C.PARK_SLOT_TURN_GAIN * theta, -1.0, 1.0))
+            forward = float(
+                min(C.PARK_SLOT_MAX_FORWARD, C.PARK_SLOT_FORWARD_GAIN * distance)
+            )
+
+            front = max(self.sonar[i][0], self.sonar[i][7])
+            if front > C.PARK_SLOT_FRONT_SONAR:
+                actions[i] = [
+                    float(np.clip(-turn, -1.0, 1.0)),
+                    float(np.clip(turn, -1.0, 1.0)),
+                ]
+            else:
+                actions[i] = [
+                    float(np.clip(forward - turn, -1.0, 1.0)),
+                    float(np.clip(forward + turn, -1.0, 1.0)),
+                ]
+
+    # ------------------------------------------------------------------ step
+    def step(self, actions):
+        actions = np.asarray(actions, dtype=np.float32).reshape(C.NUM_ROBOTS, C.ACTION_DIM)
+        actions = np.clip(actions, -1.0, 1.0)
+
+        # 已到达并锁存停车的机器人，动作强制置零，避免在目标点互相挤
+        if C.PARK_ON_ARRIVAL:
+            actions[self.parked] = 0.0
+        self._apply_recovery(actions)
+        self._apply_final_approach(actions)
+        self._apply_parking_slots(actions)
+        applied_actions = actions.copy()
+
+        for i, com in enumerate(self.comm):
+            payload = ",".join(f"{v:.4f}" for v in actions[i])
+            com["emitter"].send(payload.encode("utf-8"))
+
+        if self.supervisor.step(self.timestep) == -1:
+            raise SystemExit
+
+        self.steps += 1
+
+        goal = np.array([C.GOAL_X, C.GOAL_Y], dtype=np.float64)
+        positions = np.asarray(
+            [robot.getPosition()[:2] for robot in self.robots], dtype=np.float64
+        )
+        distances = np.linalg.norm(positions - goal, axis=1)
+
+        # ---- 轨迹记录 + 信息素时间推进 ----
+        for i in range(C.NUM_ROBOTS):
+            self.trajectories[i].append(positions[i].copy())
+        self.pheromone.tick()
+
+        # ---- 任意一台车首次到达：回填整条轨迹 + 目标点 ----
+        newly_arrived = (distances < C.ARRIVE_RADIUS) & (~self.arrived_once)
+        if np.any(newly_arrived):
+            for i in np.where(newly_arrived)[0]:
+                self.pheromone.deposit_path(
+                    self.trajectories[i],
+                    C.PHEROMONE_ARRIVAL_AMPLITUDE_START,
+                    C.PHEROMONE_ARRIVAL_AMPLITUDE_END,
+                    C.PHEROMONE_PATH_STRIDE,
+                )
+            self.pheromone.deposit(
+                C.GOAL_X, C.GOAL_Y, C.PHEROMONE_GOAL_AMPLITUDE
+            )
+            self.arrived_once[newly_arrived] = True
+            self.success_trail_exists = True
+        if self.first_success_step < 0 and np.any(distances < C.ARRIVE_RADIUS):
+            self.first_success_step = self.steps
+
+        # ---- 时间特征 ----
+        improved = distances < self.best_dist - C.NO_PROGRESS_BEST_EPS
+        self.best_dist[improved] = distances[improved]
+        self.no_progress = np.where(improved, 0, self.no_progress + 1)
+        self.pos_history_50.append(positions.copy())
+
+        # ---- 卡死检测：窗口内位移 + 同向驱动指令 ----
+        self.position_history.append(positions.copy())
+        if len(self.position_history) >= C.STUCK_WINDOW:
+            displacement = np.linalg.norm(
+                positions - self.position_history[0], axis=1
+            )
+            forward_cmd = np.abs(applied_actions.mean(axis=1))
+            stuck = (displacement < C.STUCK_DISTANCE) & (forward_cmd > 0.2)
+        else:
+            stuck = np.zeros(C.NUM_ROBOTS, dtype=bool)
+
+        # ---- 成功判定 ----
+        all_arrived = bool(np.all(distances < C.ARRIVE_RADIUS))
+        self.hold = self.hold + 1 if all_arrived else 0
+        success = self.hold >= C.HOLD_STEPS_FOR_SUCCESS
+        timeout = self.steps >= C.MAX_STEPS
+        done = success or timeout
+
+        # ---- 全队成功时再加强一次 ----
+        if success:
+            for i in range(C.NUM_ROBOTS):
+                if distances[i] < C.ARRIVE_RADIUS:
+                    self.pheromone.deposit_path(
+                        self.trajectories[i],
+                        C.PHEROMONE_ARRIVAL_AMPLITUDE_START,
+                        C.PHEROMONE_ARRIVAL_AMPLITUDE_END,
+                        C.PHEROMONE_PATH_STRIDE,
+                    )
+            self.pheromone.deposit(
+                C.GOAL_X, C.GOAL_Y, C.PHEROMONE_GOAL_AMPLITUDE
+            )
+            self.success_trail_exists = True
+
+        # ---- 观测（包含更新后的信息素/时间特征） ----
+        obs = self._read_obs()
+
+        # ---- 碰撞 ----
+        collision_flags = self._collision_flags()
+        if self.steps <= C.RESET_WARMUP_STEPS:
+            # 出生位置可能与墙/彼此重叠，前几步只同步碰撞状态、不计碰撞
+            self.in_contact = collision_flags.astype(bool)
+            collision_events = np.zeros(C.NUM_ROBOTS, dtype=np.float32)
+        else:
+            collision_events = self._collision_events(collision_flags)
+
+        # ---- 停车锁存（默认关闭） ----
+        if C.PARK_ON_ARRIVAL:
+            inside = distances < C.PARK_RADIUS
+            self.arrival_hold = np.where(inside, self.arrival_hold + 1, 0)
+            self.parked = self.arrival_hold >= C.PARK_STEPS
+            stuck = stuck & (~self.parked)
+        self.stuck_flags = stuck.astype(np.float32)
+
+        # ---- 时间尺度卡死事件计数（日志用） ----
+        no_progress_stuck = (self.no_progress > 100) & (~self.parked)
+        self.stuck_events += int(np.sum(no_progress_stuck & (~self.stuck_prev)))
+        self.stuck_prev = no_progress_stuck
+
+        rewards = self._reward(
+            distances, collision_events, success, self.stuck_flags
+        )
+
+        info = {
+            "steps": self.steps,
+            "success": success,
+            "timeout": timeout,
+            "distances": distances,
+            "arrived": distances < C.ARRIVE_RADIUS,
+            "collisions": self.episode_collisions,
+            "collision_events": collision_events,
+            "applied_actions": applied_actions,
+            "parked": self.parked.copy(),
+            "stuck": self.stuck_flags.copy(),
+            "first_success_step": self.first_success_step,
+            "stuck_events": self.stuck_events,
+            "trail_exists": self.success_trail_exists,
+            "recovery_events": self.recovery_events,
+            "recovery_active": int(np.sum(self.recovery_phase > 0)),
+            "slots": int(np.sum(self.slot_assignments >= 0)),
+        }
+        self.prev_dist = distances
+        return obs, rewards, done, info
+
+    # ------------------------------------------------------------------ 观测 / 奖励
+    def _read_obs(self):
+        for i, com in enumerate(self.comm):
+            receiver = com["receiver"]
+            latest = None
+            while receiver.getQueueLength() > 0:
+                latest = receiver.getString()
+                receiver.nextPacket()
+            if latest is None:
+                continue
+            try:
+                values = [float(v) for v in latest.split(",")]
+            except ValueError:
+                continue
+            if len(values) >= C.SONAR_COUNT:
+                self.sonar[i] = values[: C.SONAR_COUNT]
+
+        positions = np.asarray(
+            [robot.getPosition()[:2] for robot in self.robots], dtype=np.float64
+        )
+        goal = np.array([C.GOAL_X, C.GOAL_Y], dtype=np.float64)
+        distances = np.linalg.norm(positions - goal, axis=1)
+        arrived_frac = float(np.mean(distances < C.ARRIVE_RADIUS))
+
+        obs = np.zeros((C.NUM_ROBOTS, self.obs_dim), dtype=np.float32)
+        for i, robot in enumerate(self.robots):
+            position = positions[i]
+            dx = (C.GOAL_X - position[0]) / C.POSITION_NORM
+            dy = (C.GOAL_Y - position[1]) / C.POSITION_NORM
+
+            if C.REFERENCE_OBS:
+                # 复刻参考仓：0..1023 -> [-1,1]（clip），再按 0.6 二值化为 ±1；
+                # 朝向保持 0..2π，而不是归一化到 [-1,1]
+                ref_sonar = np.clip(2.0 * self.sonar[i] / 1023.0 - 1.0, -1.0, 1.0)
+                obs[i, : C.SONAR_COUNT] = np.where(ref_sonar >= 0.6, 1.0, -1.0)
+                rotation = robot.getField("rotation").getSFRotation()
+                angle = rotation[3]
+                obs[i, 10] = (
+                    angle % (2 * np.pi)
+                    if rotation[2] > 0
+                    else ((-angle) % (2 * np.pi))
+                )
+            else:
+                normalized_sonar = np.clip(self.sonar[i] / C.SONAR_MAX, 0.0, 1.0)
+                if C.BINARIZE_SONAR:
+                    normalized_sonar = np.where(
+                        normalized_sonar >= C.SONAR_BIN_THRESHOLD, 1.0, 0.0
+                    )
+                obs[i, : C.SONAR_COUNT] = normalized_sonar
+                obs[i, 10] = self._heading(robot)
+
+            obs[i, 8] = dx
+            obs[i, 9] = dy
+
+            if C.REFERENCE_OBS:
+                continue
+
+            # ---- P0 群体特征 ----
+            yaw = self._heading(robot) * np.pi
+            cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
+
+            # 时间特征
+            obs[i, 11] = min(self.no_progress[i] / C.NO_PROGRESS_NORM, 1.0)
+            regret = (distances[i] - self.best_dist[i]) / C.REGRET_NORM
+            obs[i, 12] = float(np.clip(regret, 0.0, 1.0))
+            if len(self.pos_history_50) >= 2:
+                displacement = np.linalg.norm(
+                    self.pos_history_50[-1][i] - self.pos_history_50[0][i]
+                )
+            else:
+                displacement = 0.0
+            obs[i, 13] = float(
+                np.clip(displacement / C.DISPLACEMENT_NORM, 0.0, 1.0)
+            )
+
+            # 信息素扩散场：浓度 + 浓度上升方向（车身系单位向量）
+            concentration, ascent_x, ascent_y = self.pheromone.field_and_gradient(
+                position[0], position[1]
+            )
+            body_ax = cos_yaw * ascent_x + sin_yaw * ascent_y
+            body_ay = -sin_yaw * ascent_x + cos_yaw * ascent_y
+            obs[i, 14] = float(np.clip(body_ax, -1.0, 1.0))
+            obs[i, 15] = float(np.clip(body_ay, -1.0, 1.0))
+            obs[i, 16] = float(
+                np.clip(concentration / C.PHEROMONE_CONC_NORM, 0.0, 1.0)
+            )
+            obs[i, 17] = 1.0 if self.success_trail_exists else 0.0
+
+            # 最近队友
+            others = [j for j in range(C.NUM_ROBOTS) if j != i]
+            rel = positions[others] - positions[i]
+            mate_distances = np.linalg.norm(rel, axis=1)
+            nearest = int(np.argmin(mate_distances))
+            mate_rel = rel[nearest]
+            mate_dx = cos_yaw * mate_rel[0] + sin_yaw * mate_rel[1]
+            mate_dy = -sin_yaw * mate_rel[0] + cos_yaw * mate_rel[1]
+            obs[i, 18] = float(np.clip(mate_dx / C.MATE_DIST_NORM, -1.0, 1.0))
+            obs[i, 19] = float(np.clip(mate_dy / C.MATE_DIST_NORM, -1.0, 1.0))
+            obs[i, 20] = float(
+                np.clip(mate_distances[nearest] / C.MATE_DIST_NORM, 0.0, 1.0)
+            )
+
+            # 团队到达比例
+            obs[i, 21] = arrived_frac
+
+        return obs
+
+    @staticmethod
+    def _heading(robot):
+        rotation = robot.getField("rotation").getSFRotation()
+        angle = rotation[3]
+        if rotation[2] < 0:  # 轴向 -z 时等价于绕 +z 转 -angle
+            angle = -angle
+        return wrap_to_pi(angle) / np.pi  # [-1, 1]
+
+    @staticmethod
+    def _distances(obs):
+        dx = obs[:, 8].astype(np.float64) * C.POSITION_NORM
+        dy = obs[:, 9].astype(np.float64) * C.POSITION_NORM
+        return np.sqrt(dx * dx + dy * dy)
+
+    def _reward(self, distances, collision_events, success=False, stuck_flags=None):
+        progress = (self.prev_dist - distances) * C.REWARD_PROGRESS_SCALE
+        team_progress = (
+            (float(np.mean(self.prev_dist)) - float(np.mean(distances)))
+            * C.REWARD_TEAM_PROGRESS_SCALE
+        )
+        # 专门奖励“最差那台”的距离下降，逼策略去救掉队的
+        worst_progress = (
+            float(np.max(self.prev_dist)) - float(np.max(distances))
+        ) * C.REWARD_TEAM_WORST_SCALE
+        spread = float(np.std(distances))
+        arrived = (distances < C.ARRIVE_RADIUS).astype(np.float32)
+        sonar_load = np.clip(self.sonar / C.SONAR_MAX, 0.0, 1.0).sum(axis=1)
+        rewards = (
+            progress
+            + team_progress
+            + worst_progress
+            - C.REWARD_TIME_PENALTY
+            - C.REWARD_SONAR_PENALTY * sonar_load
+            - C.REWARD_TEAM_SPREAD_PENALTY * spread
+            + (C.REWARD_ARRIVAL_BONUS + C.REWARD_STAY_BONUS) * arrived
+            - C.REWARD_COLLISION_PENALTY * collision_events
+        )
+        if stuck_flags is not None:
+            rewards = rewards - C.REWARD_STUCK_PENALTY * stuck_flags
+        if success:
+            rewards = rewards + C.REWARD_SUCCESS_BONUS * (
+                1.0 - self.steps / C.MAX_STEPS
+            )
+        return rewards.astype(np.float32)
+
+    # ------------------------------------------------------------------ 碰撞
+    def _collision_flags(self):
+        """几何碰撞判定：机身半径 vs 墙矩形 / 机器人间距 / 场地边界。"""
+        positions = np.asarray(
+            [robot.getPosition()[:2] for robot in self.robots], dtype=np.float64
+        )
+        flags = np.zeros(C.NUM_ROBOTS, dtype=np.float32)
+
+        # 机器人互撞
+        for i in range(C.NUM_ROBOTS):
+            for j in range(i + 1, C.NUM_ROBOTS):
+                if np.linalg.norm(positions[i] - positions[j]) < C.ROBOT_ROBOT_COLLISION_DIST:
+                    flags[i] = 1.0
+                    flags[j] = 1.0
+
+        # 与 7 面墙：把机器人坐标转到墙的局部系，算点到矩形的距离
+        for wall in self.walls:
+            wall_position = wall.getPosition()
+            rotation = wall.getField("rotation").getSFRotation()
+            yaw = rotation[3] if rotation[2] >= 0 else -rotation[3]
+            cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
+            rel_x = positions[:, 0] - wall_position[0]
+            rel_y = positions[:, 1] - wall_position[1]
+            local_x = cos_yaw * rel_x + sin_yaw * rel_y
+            local_y = -sin_yaw * rel_x + cos_yaw * rel_y
+            dx = np.maximum(np.abs(local_x) - C.WALL_HALF_X, 0.0)
+            dy = np.maximum(np.abs(local_y) - C.WALL_HALF_Y, 0.0)
+            distance = np.sqrt(dx * dx + dy * dy)
+            flags[distance < C.ROBOT_RADIUS] = 1.0
+
+        # 与场地边界
+        margin = C.ARENA_INNER_HALF - np.maximum(
+            np.abs(positions[:, 0]), np.abs(positions[:, 1])
+        )
+        flags[margin < C.ROBOT_RADIUS] = 1.0
+
+        if os.environ.get("NAV_DEBUG_COLLISIONS") == "1":
+            print(
+                f"[collision] flags={flags} pos={np.round(positions, 3).tolist()}",
+                flush=True,
+            )
+        self.last_collision_flags = flags
+        return flags
+
+    def _collision_events(self, contact_counts):
+        events = contact_counts.astype(bool) & (~self.in_contact)
+        self.in_contact = contact_counts.astype(bool)
+        self.episode_collisions += int(events.sum())
+        return events.astype(np.float32)
+
+
+# ---------------------------------------------------------------------- 评估 / 训练
+def evaluate(env, agent, episodes=C.EVAL_EPISODES):
+    rows = []
+    for _ in range(episodes):
+        obs = env.reset()
+        while True:
+            actions = agent.choose_actions(obs, deterministic=True)
+            obs, _, done, info = env.step(actions)
+            if done:
+                break
+        arrived = info["arrived"]
+        rows.append(
+            {
+                "steps": info["steps"],
+                "success": float(bool(info["success"])),
+                "arrived_frac": float(np.mean(arrived)),
+                "collisions": int(info["collisions"]),
+                "first_success_step": int(info["first_success_step"]),
+                "stuck_events": int(info["stuck_events"]),
+                "recovery_events": int(info["recovery_events"]),
+            }
+        )
+        if os.environ.get("NAV_DEBUG_EVAL") == "1" and obs.shape[1] > 11:
+            print(
+                f"[eval-obs] dist={np.round(info['distances'], 2)} "
+                f"ascent={np.round(obs[:, 14:16], 2).tolist()} "
+                f"conc={np.round(obs[:, 16], 2).tolist()} "
+                f"trail={int(obs[0, 17])} "
+                f"arrived_frac_obs={np.round(obs[:, 21], 2).tolist()}",
+                flush=True,
+            )
+        print(
+            f"[eval-ep] ep={len(rows)} steps={info['steps']} "
+            f"dist={np.round(info['distances'], 3)} "
+            f"arrived={int(np.sum(info['arrived']))} coll={info['collisions']} "
+            f"first_succ={info['first_success_step']} stuck={info['stuck_events']} "
+            f"rec={info['recovery_events']} slots={info['slots']}",
+            flush=True,
+        )
+
+    steps = float(np.mean([r["steps"] for r in rows]))
+    collisions = float(np.mean([r["collisions"] for r in rows]))
+    arrived_frac = float(np.mean([r["arrived_frac"] for r in rows]))
+    success_rate = float(np.mean([r["success"] for r in rows]))
+    first_success_steps = [
+        r["first_success_step"] if r["first_success_step"] >= 0 else C.MAX_STEPS
+        for r in rows
+    ]
+    mean_first_success = float(np.mean(first_success_steps))
+    mean_stuck_events = float(np.mean([r["stuck_events"] for r in rows]))
+    mean_recovery_events = float(np.mean([r["recovery_events"] for r in rows]))
+    # 贴近评分标准的代理分数：40% 到达 + 40% 无碰撞 + 20% 步数。
+    # 碰撞分乘以到达比例，避免“原地不动、0 碰撞”被误判成高分。
+    collision_score = arrived_frac * max(0.0, 1.0 - collisions / 5.0)
+    score = (
+        0.4 * arrived_frac
+        + 0.4 * collision_score
+        + 0.2 * max(0.0, 1.0 - steps / C.MAX_STEPS)
+    )
+    return {
+        "success_rate": success_rate,
+        "arrived_frac": arrived_frac,
+        "mean_collisions": collisions,
+        "mean_steps": steps,
+        "mean_first_success_step": mean_first_success,
+        "mean_stuck_events": mean_stuck_events,
+        "mean_recovery_events": mean_recovery_events,
+        "score": float(score),
+    }
+
+
+def _append_row(path, row):
+    ensure_dir(os.path.dirname(path) or ".")
+    exists = os.path.exists(path)
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(row.keys()))
+        if not exists:
+            writer.writeheader()
+        writer.writerow(row)
+
+
+def train(env):
+    ensure_dir(C.MODEL_DIR)
+    ensure_dir(C.LOG_DIR)
+
+    agent = SAC(
+        C.OBS_DIM,
+        C.ACTION_DIM,
+        max_action=1.0,
+        hidden=C.HIDDEN,
+        lr=C.LR,
+        gamma=C.GAMMA,
+        tau=C.TAU,
+        batch_size=C.BATCH_SIZE,
+    )
+    buffer = ReplayBuffer(C.OBS_DIM, C.ACTION_DIM, max_size=C.REPLAY_SIZE)
+    action_rng = np.random.default_rng(C.SEED + 12345)
+
+    total_steps = 0
+    episode = 0
+    last_eval = 0
+    last_save = 0
+    best_score = -np.inf
+    learn_stats = {}
+    train_csv = os.path.join(C.LOG_DIR, "train_log.csv")
+    eval_csv = os.path.join(C.LOG_DIR, "eval_log.csv")
+    t0 = time.time()
+
+    print(
+        f"[train] device={agent.device} obs_dim={C.OBS_DIM} action_dim={C.ACTION_DIM} "
+        f"max_steps={C.MAX_TRAIN_STEPS} random_steps={C.RANDOM_STEPS}",
+        flush=True,
+    )
+
+    try:
+        while total_steps < C.MAX_TRAIN_STEPS:
+            episode += 1
+            obs = env.reset()
+            episode_return = np.zeros(C.NUM_ROBOTS, dtype=np.float64)
+
+            while True:
+                if total_steps < C.RANDOM_STEPS:
+                    actions = action_rng.uniform(
+                        -1.0, 1.0, size=(C.NUM_ROBOTS, C.ACTION_DIM)
+                    ).astype(np.float32)
+                else:
+                    actions = agent.choose_actions(obs)
+
+                next_obs, rewards, done, info = env.step(actions)
+                # 只有“全部到达”是真正终止；超时按截断处理，继续 bootstrap。
+                # 存入实际执行的动作（已到达停车的机器人动作为 0）
+                applied_actions = info["applied_actions"]
+                terminal = 1.0 if info["success"] else 0.0
+                for i in range(C.NUM_ROBOTS):
+                    buffer.store(
+                        obs[i], applied_actions[i], rewards[i], next_obs[i], terminal
+                    )
+
+                episode_return += rewards
+                obs = next_obs
+                total_steps += 1
+
+                if total_steps >= C.RANDOM_STEPS and total_steps % C.LEARN_EVERY == 0:
+                    stats = agent.learn(buffer)
+                    if stats:
+                        learn_stats = stats
+
+                if done:
+                    break
+
+            row = {
+                "episode": episode,
+                "total_steps": total_steps,
+                "episode_steps": info["steps"],
+                "return_mean": float(np.mean(episode_return)),
+                "return_sum": float(np.sum(episode_return)),
+                "success": int(bool(info["success"])),
+                "arrived_frac": float(np.mean(info["arrived"])),
+                "collisions": int(info["collisions"]),
+                "first_success_step": int(info["first_success_step"]),
+                "stuck_events": int(info["stuck_events"]),
+                "recovery_events": int(info["recovery_events"]),
+                "critic_loss": learn_stats.get("critic_loss", ""),
+                "actor_loss": learn_stats.get("actor_loss", ""),
+                "alpha": learn_stats.get("alpha", ""),
+            }
+            _append_row(train_csv, row)
+            print(
+                f"[train] ep={episode} steps={total_steps} ep_len={info['steps']} "
+                f"ret={row['return_mean']:.2f} success={row['success']} "
+                f"arrived={row['arrived_frac']:.2f} coll={row['collisions']} "
+                f"first_succ={row['first_success_step']} stuck={row['stuck_events']} "
+                f"alpha={row['alpha']}",
+                flush=True,
+            )
+
+            if total_steps - last_eval >= C.EVAL_EVERY:
+                last_eval = total_steps
+                metrics = evaluate(env, agent, C.EVAL_EPISODES)
+                metrics["total_steps"] = total_steps
+                _append_row(eval_csv, metrics)
+                print(f"[eval] steps={total_steps} {metrics}", flush=True)
+                agent.save(os.path.join(C.MODEL_DIR, "latest.pt"))
+                if metrics["score"] > best_score:
+                    best_score = metrics["score"]
+                    agent.save(os.path.join(C.MODEL_DIR, "best.pt"))
+                    print(f"[eval] new best score={best_score:.3f}", flush=True)
+
+            if total_steps - last_save >= C.SAVE_EVERY:
+                last_save = total_steps
+                agent.save(os.path.join(C.MODEL_DIR, f"step_{total_steps}.pt"))
+
+        agent.save(os.path.join(C.MODEL_DIR, "final.pt"))
+        print(f"[train] finished in {time.time() - t0:.1f}s", flush=True)
+    except Exception:
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        env.close(1)
+        raise
+    else:
+        env.close(0)
+
+
+def run_eval(env):
+    ensure_dir(C.MODEL_DIR)
+    ensure_dir(C.LOG_DIR)
+    agent = SAC(C.OBS_DIM, C.ACTION_DIM, max_action=1.0, hidden=C.HIDDEN)
+    path = os.environ.get("NAV_MODEL_PATH", "").strip()
+    if path:
+        if not os.path.isabs(path):
+            path = os.path.join(C.PROJECT_ROOT, path)
+    else:
+        path = os.path.join(C.MODEL_DIR, "latest.pt")
+    if os.path.exists(path):
+        agent.load(path)
+        print(f"[eval] loaded {path}", flush=True)
+    else:
+        print(f"[eval] {path} 不存在，使用随机初始化策略", flush=True)
+
+    metrics = evaluate(env, agent, C.EVAL_EPISODES)
+    print(f"[eval] {metrics}", flush=True)
+    # 单独评估写到独立文件，避免和训练期间的 eval_log.csv（含 total_steps）混用表头
+    _append_row(os.path.join(C.LOG_DIR, "eval_standalone.csv"), metrics)
+    env.close()
+
+
+def run_reference_eval(env):
+    """加载参考仓的 actor 权重，用参考仓的观测约定直接实测。"""
+    import torch
+    from networks import Actor
+
+    if not C.REFERENCE_OBS:
+        raise RuntimeError("eval_ref 需要同时设置 NAV_REFERENCE_OBS=1")
+
+    default_path = os.path.join(
+        os.path.dirname(C.PROJECT_ROOT),
+        "nav_task-main",
+        "juji-chanjing - dongtai",
+        "controllers",
+        "supervisor_manager",
+        "models",
+        "saved",
+        "sac_mid",
+        "actor_sac",
+    )
+    path = os.environ.get("NAV_REF_ACTOR", default_path)
+    if not os.path.isabs(path):
+        path = os.path.join(C.PROJECT_ROOT, path)
+    if not os.path.exists(path):
+        raise FileNotFoundError(path)
+
+    actor = Actor(C.REF_OBS_DIM, C.ACTION_DIM, C.HIDDEN, 1.0)
+    actor.load_state_dict(torch.load(path, map_location="cpu", weights_only=False))
+    actor.eval()
+    episodes = int(os.environ.get("NAV_REF_EPISODES", "10"))
+    print(
+        f"[ref-eval] actor={path} reference_obs={C.REFERENCE_OBS} episodes={episodes}",
+        flush=True,
+    )
+
+    rows = []
+    for ep in range(episodes):
+        obs = env.reset()
+        while True:
+            with torch.no_grad():
+                action, _ = actor(
+                    torch.as_tensor(obs, dtype=torch.float32),
+                    deterministic=True,
+                    with_logprob=False,
+                )
+            obs, rewards, done, info = env.step(action.numpy())
+            if done:
+                break
+        row = {
+            "episode": ep + 1,
+            "steps": int(info["steps"]),
+            "success": int(bool(info["success"])),
+            "arrived_frac": float(np.mean(info["arrived"])),
+            "collisions": int(info["collisions"]),
+            "min_distance": float(np.min(info["distances"])),
+            "mean_distance": float(np.mean(info["distances"])),
+        }
+        rows.append(row)
+        print(f"[ref-eval] {row}", flush=True)
+
+    summary = {
+        "episodes": episodes,
+        "success_rate": float(np.mean([r["success"] for r in rows])),
+        "arrived_frac": float(np.mean([r["arrived_frac"] for r in rows])),
+        "mean_collisions": float(np.mean([r["collisions"] for r in rows])),
+        "mean_steps": float(np.mean([r["steps"] for r in rows])),
+        "mean_min_distance": float(np.mean([r["min_distance"] for r in rows])),
+    }
+    print(f"[ref-eval] summary {summary}", flush=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+    ensure_dir(C.LOG_DIR)
+    with open(os.path.join(C.LOG_DIR, "eval_reference.csv"), "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+    env.close()
+
+
+def smoke(env):
+    steps = int(os.environ.get("NAV_SMOKE_STEPS", "100"))
+    fixed_action = os.environ.get("NAV_SMOKE_ACTION", "").strip().lower()
+    rng = np.random.default_rng(C.SEED)
+
+    obs = env.reset()
+    print(
+        f"[smoke] obs_shape={obs.shape} obs_dim={env.obs_dim} "
+        f"obs_range=({obs.min():.3f},{obs.max():.3f}) "
+        f"phero_total={env.pheromone.total():.2f} collision=geometry",
+        flush=True,
+    )
+    if env.obs_dim > 11:
+        print(f"[smoke] obs0_extra={np.round(obs[0, 11:], 3)}", flush=True)
+
+    if fixed_action == "park":
+        # 把 5 台车放到目标点附近，验证连续 3 步后是否锁存停车
+        spots = [
+            (0.00, 0.86),
+            (0.08, 0.84),
+            (-0.08, 0.84),
+            (0.04, 0.92),
+            (-0.04, 0.92),
+        ]
+        for i, (x, y) in enumerate(spots):
+            env.robots[i].getField("translation").setSFVec3f([x, y, 0.0])
+            env.robots[i].getField("rotation").setSFRotation([0.0, 0.0, 1.0, 0.0])
+            env.robots[i].resetPhysics()
+
+    if fixed_action == "collide":
+        # robot0 正对 wall0 撞墙；robot1 从 (0, 0.7) 向 +y 撞场地边界
+        wall_pos = env.walls[0].getPosition()
+        env.robots[0].getField("translation").setSFVec3f(
+            [wall_pos[0], wall_pos[1] - 0.12, 0.0]
+        )
+        env.robots[1].getField("translation").setSFVec3f([0.0, 0.70, 0.0])
+        for i in (0, 1):
+            env.robots[i].getField("rotation").setSFRotation([0.0, 0.0, 1.0, np.pi / 2])
+            env.robots[i].resetPhysics()
+        for i in range(2, C.NUM_ROBOTS):
+            env.robots[i].getField("translation").setSFVec3f([-0.8, -0.8, 0.0])
+            env.robots[i].resetPhysics()
+
+    for t in range(steps):
+        if fixed_action == "forward":
+            actions = np.full((C.NUM_ROBOTS, C.ACTION_DIM), 0.8, dtype=np.float32)
+        elif fixed_action == "spin":
+            actions = np.tile(np.array([[0.8, -0.8]], dtype=np.float32), (C.NUM_ROBOTS, 1))
+        elif fixed_action == "collide":
+            actions = np.zeros((C.NUM_ROBOTS, C.ACTION_DIM), dtype=np.float32)
+            actions[0] = [0.8, 0.8]
+            actions[1] = [0.8, 0.8]
+        elif fixed_action == "park":
+            actions = np.zeros((C.NUM_ROBOTS, C.ACTION_DIM), dtype=np.float32)
+        else:
+            actions = rng.uniform(-1.0, 1.0, size=(C.NUM_ROBOTS, C.ACTION_DIM)).astype(np.float32)
+
+        obs, rewards, done, info = env.step(actions)
+        if t % 10 == 0 or fixed_action == "park":
+            print(
+                f"[smoke] t={t} dist={np.round(info['distances'], 3)} "
+                f"sonar_max={np.round(env.sonar.max(axis=1), 0)} "
+                f"collision={env.last_collision_flags} coll={info['collisions']} "
+                f"parked={info['parked'].astype(int)} stuck={info['stuck'].astype(int)} "
+                f"phero_total={env.pheromone.total():.2f} "
+                f"trail={int(env.success_trail_exists)} "
+                f"first_succ={info['first_success_step']} "
+                f"stuck_events={info['stuck_events']}",
+                flush=True,
+            )
+        if done:
+            print(
+                f"[smoke] done t={t} success={info['success']} "
+                f"coll={info['collisions']} phero_total={env.pheromone.total():.2f}",
+                flush=True,
+            )
+            obs = env.reset()
+
+    print("[smoke] OK", flush=True)
+    env.close()
+
+
+def main():
+    mode = os.environ.get("NAV_MODE", "train").strip().lower()
+    env = None
+    try:
+        env = EpuckEnv()
+        print(
+            f"[env] python={sys.executable} timestep={env.timestep} "
+            f"robots={len(env.robots)} walls={len(env.walls)} mode={mode}",
+            flush=True,
+        )
+        if mode == "smoke":
+            smoke(env)
+        elif mode == "eval":
+            run_eval(env)
+        elif mode in ("eval_ref", "eval_reference"):
+            run_reference_eval(env)
+        else:
+            train(env)
+    except SystemExit:
+        raise
+    except Exception:
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if env is not None:
+            env.close(1)
+        raise
+
+
+if __name__ == "__main__":
+    main()
