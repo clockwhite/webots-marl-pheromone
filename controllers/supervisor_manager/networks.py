@@ -38,6 +38,31 @@ class Actor(nn.Module):
         action = self.max_action * torch.tanh(raw_action)
         return action, log_prob
 
+    def log_prob_of(self, x, action):
+        """Log-probability of a given (already tanh-squashed) action under the current policy."""
+        h = F.relu(self.l1(x))
+        h = F.relu(self.l2(h))
+        mean = self.mean_layer(h)
+        log_std = torch.clamp(self.log_std_layer(h), -20, 2)
+        std = torch.exp(log_std)
+
+        scaled = torch.clamp(action / self.max_action, -0.999999, 0.999999)
+        raw_action = torch.atanh(scaled)
+        dist = Normal(mean, std)
+        log_prob = dist.log_prob(raw_action).sum(dim=-1, keepdim=True)
+        log_prob -= (
+            2.0 * (np.log(2.0) - raw_action - F.softplus(-2.0 * raw_action))
+        ).sum(dim=-1, keepdim=True)
+        return log_prob
+
+    def entropy_of(self, x):
+        h = F.relu(self.l1(x))
+        h = F.relu(self.l2(h))
+        mean = self.mean_layer(h)
+        log_std = torch.clamp(self.log_std_layer(h), -20, 2)
+        dist = Normal(mean, torch.exp(log_std))
+        return dist.entropy().sum(dim=-1)
+
 
 class Critic(nn.Module):
     """Twin Q：两个独立 Q 网络，取 min 抑制过估计。"""

@@ -35,6 +35,7 @@ if HERE not in sys.path:
 from controller import Supervisor
 
 import config as C
+from mappo import MAPPO
 from pheromone import PheromoneField
 from replay_buffer import ReplayBuffer
 from sac import SAC
@@ -1040,6 +1041,155 @@ def train(env):
         env.close(0)
 
 
+def train_mappo(env):
+    """MAPPO：共享 actor（局部 22 维）+ 集中 critic（5×22 联合观测，团队奖励）。"""
+    ensure_dir(C.MODEL_DIR)
+    ensure_dir(C.LOG_DIR)
+
+    agent = MAPPO(
+        C.OBS_DIM,
+        C.ACTION_DIM,
+        C.MAPPO_GLOBAL_DIM,
+        hidden=C.MAPPO_HIDDEN,
+        lr=C.MAPPO_LR,
+        gamma=C.MAPPO_GAMMA,
+        gae_lambda=C.MAPPO_LAMBDA,
+        clip=C.MAPPO_CLIP,
+        epochs=C.MAPPO_EPOCHS,
+        minibatch=C.MAPPO_MINIBATCH,
+        entropy_coef=C.MAPPO_ENTROPY,
+        value_coef=C.MAPPO_VALUE_COEF,
+    )
+
+    total_steps = 0
+    episode = 0
+    last_eval = 0
+    last_save = 0
+    best_score = -np.inf
+    stats = {"actor_loss": 0.0, "value_loss": 0.0}
+    train_csv = os.path.join(C.LOG_DIR, "train_log.csv")
+    eval_csv = os.path.join(C.LOG_DIR, "eval_log.csv")
+    t0 = time.time()
+    obs = env.reset()
+    ep_return = np.zeros(C.NUM_ROBOTS, dtype=np.float64)
+    ep_steps = 0
+
+    print(
+        f"[mappo] device={agent.device} obs_dim={C.OBS_DIM} "
+        f"global_dim={C.MAPPO_GLOBAL_DIM} rollout={C.MAPPO_ROLLOUT_STEPS} "
+        f"epochs={C.MAPPO_EPOCHS} max_steps={C.MAX_TRAIN_STEPS}",
+        flush=True,
+    )
+
+    try:
+        while total_steps < C.MAX_TRAIN_STEPS:
+            T = C.MAPPO_ROLLOUT_STEPS
+            obs_buf = np.zeros((T, C.NUM_ROBOTS, C.OBS_DIM), dtype=np.float32)
+            glob_buf = np.zeros((T, C.MAPPO_GLOBAL_DIM), dtype=np.float32)
+            act_buf = np.zeros((T, C.NUM_ROBOTS, C.ACTION_DIM), dtype=np.float32)
+            logp_buf = np.zeros((T, C.NUM_ROBOTS), dtype=np.float32)
+            team_buf = np.zeros(T, dtype=np.float32)
+            val_buf = np.zeros(T, dtype=np.float32)
+            next_val_buf = np.zeros(T, dtype=np.float32)
+            done_buf = np.zeros(T, dtype=np.float32)
+            term_buf = np.zeros(T, dtype=np.float32)
+            actual_T = 0
+
+            for t in range(T):
+                if total_steps >= C.MAX_TRAIN_STEPS:
+                    break
+                obs_buf[t] = obs
+                global_obs = obs.reshape(-1)
+                glob_buf[t] = global_obs
+                actions, logprobs = agent.sample_actions(obs)
+                val_buf[t] = float(agent.value_of(global_obs)[0])
+                next_obs, rewards, done, info = env.step(actions)
+                next_val_buf[t] = float(agent.value_of(next_obs.reshape(-1))[0])
+                act_buf[t] = actions
+                logp_buf[t] = logprobs
+                team_buf[t] = float(np.mean(rewards))
+                done_buf[t] = 1.0 if done else 0.0
+                term_buf[t] = 1.0 if info["success"] else 0.0
+                actual_T = t + 1
+                ep_return += rewards
+                ep_steps += 1
+                total_steps += 1
+
+                if done:
+                    episode += 1
+                    row = {
+                        "episode": episode,
+                        "total_steps": total_steps,
+                        "episode_steps": info["steps"],
+                        "return_mean": float(np.mean(ep_return)),
+                        "success": int(bool(info["success"])),
+                        "arrived_frac": float(np.mean(info["arrived"])),
+                        "collisions": int(info["collisions"]),
+                        "first_success_step": int(info["first_success_step"]),
+                        "stuck_events": int(info["stuck_events"]),
+                        "recovery_events": int(info["recovery_events"]),
+                        "actor_loss": stats["actor_loss"],
+                        "value_loss": stats["value_loss"],
+                    }
+                    _append_row(train_csv, row)
+                    print(
+                        f"[mappo] ep={episode} steps={total_steps} "
+                        f"ep_len={info['steps']} ret={row['return_mean']:.2f} "
+                        f"success={row['success']} arrived={row['arrived_frac']:.2f} "
+                        f"coll={row['collisions']}",
+                        flush=True,
+                    )
+                    obs = env.reset()
+                    ep_return = np.zeros(C.NUM_ROBOTS, dtype=np.float64)
+                    ep_steps = 0
+                else:
+                    obs = next_obs
+
+            if actual_T > 0:
+                stats = agent.update(
+                    obs_buf[:actual_T],
+                    glob_buf[:actual_T],
+                    act_buf[:actual_T],
+                    logp_buf[:actual_T],
+                    team_buf[:actual_T],
+                    val_buf[:actual_T],
+                    next_val_buf[:actual_T],
+                    done_buf[:actual_T],
+                    term_buf[:actual_T],
+                )
+
+            if total_steps - last_eval >= C.EVAL_EVERY:
+                last_eval = total_steps
+                metrics = evaluate(env, agent, C.EVAL_EPISODES)
+                metrics["total_steps"] = total_steps
+                _append_row(eval_csv, metrics)
+                print(f"[mappo-eval] steps={total_steps} {metrics}", flush=True)
+                agent.save(os.path.join(C.MODEL_DIR, "latest.pt"))
+                if metrics["score"] > best_score:
+                    best_score = metrics["score"]
+                    agent.save(os.path.join(C.MODEL_DIR, "best.pt"))
+                    print(f"[mappo-eval] new best score={best_score:.3f}", flush=True)
+                # evaluate() 会 reset/跑完若干局，回到训练前重新开局
+                obs = env.reset()
+                ep_return = np.zeros(C.NUM_ROBOTS, dtype=np.float64)
+                ep_steps = 0
+
+            if total_steps - last_save >= C.SAVE_EVERY:
+                last_save = total_steps
+                agent.save(os.path.join(C.MODEL_DIR, f"step_{total_steps}.pt"))
+
+        agent.save(os.path.join(C.MODEL_DIR, "final.pt"))
+        print(f"[mappo] finished in {time.time() - t0:.1f}s", flush=True)
+    except Exception:
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        env.close(1)
+        raise
+    else:
+        env.close(0)
+
+
 def run_eval(env):
     ensure_dir(C.MODEL_DIR)
     ensure_dir(C.LOG_DIR)
@@ -1051,7 +1201,12 @@ def run_eval(env):
     else:
         path = os.path.join(C.MODEL_DIR, "latest.pt")
     if os.path.exists(path):
-        agent.load(path)
+        import torch
+        checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+        if os.environ.get("NAV_ACTOR_ONLY", "0") == "1" or "critic_target" not in checkpoint:
+            agent.load_actor(path)
+        else:
+            agent.load(path)
         print(f"[eval] loaded {path}", flush=True)
     else:
         print(f"[eval] {path} 不存在，使用随机初始化策略", flush=True)
@@ -1244,6 +1399,8 @@ def main():
             smoke(env)
         elif mode == "eval":
             run_eval(env)
+        elif mode in ("train_mappo", "mappo"):
+            train_mappo(env)
         elif mode in ("eval_ref", "eval_reference"):
             run_reference_eval(env)
         else:

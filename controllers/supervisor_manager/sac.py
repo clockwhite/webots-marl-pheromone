@@ -147,3 +147,9 @@ class SAC:
         if "log_alpha" in checkpoint:
             self.log_alpha.data.copy_(checkpoint["log_alpha"].to(self.device))
         return checkpoint
+
+    def load_actor(self, path):
+        """Load only the actor (works for SAC and MAPPO checkpoints)."""
+        checkpoint = torch.load(path, map_location=self.device, weights_only=False)
+        self.actor.load_state_dict(checkpoint["actor"])
+        return checkpoint

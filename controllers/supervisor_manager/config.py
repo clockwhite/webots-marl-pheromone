@@ -155,6 +155,20 @@ LEARN_EVERY = int(os.environ.get("NAV_LEARN_EVERY", "1"))
 # SAC 温度下限：防止 alpha 塌到 0.001–0.004 后完全停止探索
 ALPHA_MIN = float(os.environ.get("NAV_ALPHA_MIN", "0.01"))
 
+# ---------------------------------------------------------------- MAPPO（CTDE）
+# 共享 actor（22 维局部观测）+ 集中 critic（5×22=110 维联合观测，团队奖励）
+MAPPO_ROLLOUT_STEPS = int(os.environ.get("NAV_MAPPO_ROLLOUT", "256"))
+MAPPO_EPOCHS = int(os.environ.get("NAV_MAPPO_EPOCHS", "10"))
+MAPPO_MINIBATCH = 256
+MAPPO_CLIP = 0.2
+MAPPO_GAMMA = 0.99
+MAPPO_LAMBDA = 0.95
+MAPPO_LR = 3e-4
+MAPPO_ENTROPY = 0.01
+MAPPO_VALUE_COEF = 0.5
+MAPPO_HIDDEN = 256
+MAPPO_GLOBAL_DIM = NUM_ROBOTS * OBS_DIM
+
 # 控制器的工作目录是 controllers/supervisor_manager，向上三级才是项目根目录
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
