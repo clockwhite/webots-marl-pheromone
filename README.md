@@ -104,6 +104,8 @@ NAV_MODE=eval NAV_MODEL_PATH=models/mappo/best.pt NAV_EVAL_EPISODES=10 "$WEBOTS"
 
 MAPPO 用共享 actor（22 维局部观测）+ 集中 critic（5×22 联合观测、团队奖励均值）；`run_eval` 检测到非 SAC checkpoint 会自动只加载 actor。
 
+> MAPPO 试训到 205k/300k 时被系统内存回收机制停止（非训练报错，未自动重启）；3 局 eval 最好 0.250（141568 步），未超过最终 P1.3 + 4上1下 的 0.339。部分日志/模型在 `logs/mappo/`、`models/mappo/`。
+
 ### 3.3 评估 / 看效果
 
 ```bash

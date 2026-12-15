@@ -113,17 +113,23 @@ def main():
     # 6. 损失
     ax = axes[5]
     if train is not None and not train.empty:
-        actor = pd.to_numeric(train.get("actor_loss"), errors="coerce")
-        critic = pd.to_numeric(train.get("critic_loss"), errors="coerce")
-        if actor.notna().any():
+        actor_col = train.get("actor_loss")
+        actor = pd.to_numeric(actor_col, errors="coerce") if actor_col is not None else None
+        critic_col = train.get("critic_loss")
+        critic_label = "critic loss"
+        if critic_col is None:
+            critic_col = train.get("value_loss")
+            critic_label = "value loss"
+        critic = pd.to_numeric(critic_col, errors="coerce") if critic_col is not None else None
+        if actor is not None and actor.notna().any():
             ax.plot(train["total_steps"], actor, color=BLUE, linewidth=1.5, marker="o", markersize=3.0, label="actor loss")
-        if critic.notna().any():
-            ax.plot(train["total_steps"], critic, color=ORANGE, linewidth=1.5, marker="o", markersize=3.0, label="critic loss")
-        if actor.notna().any() or critic.notna().any():
+        if critic is not None and critic.notna().any():
+            ax.plot(train["total_steps"], critic, color=ORANGE, linewidth=1.5, marker="o", markersize=3.0, label=critic_label)
+        if (actor is not None and actor.notna().any()) or (critic is not None and critic.notna().any()):
             ax.legend(frameon=False, fontsize=8, labelcolor=INK_2)
-    _style(ax, "SAC losses", "environment steps", "loss")
+    _style(ax, "Actor / critic losses", "environment steps", "loss")
 
-    fig.suptitle("Multi-agent SAC navigation — training curves", x=0.02, ha="left", fontsize=13, color=INK)
+    fig.suptitle("Multi-agent navigation — training curves", x=0.02, ha="left", fontsize=13, color=INK)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
     fig.savefig(OUT, dpi=200, facecolor=SURFACE)
     print(f"saved {OUT}")
