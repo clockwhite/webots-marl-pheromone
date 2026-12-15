@@ -932,6 +932,15 @@ def train(env):
         batch_size=C.BATCH_SIZE,
         alpha_min=C.ALPHA_MIN,
     )
+    if C.INIT_MODEL:
+        init_path = C.INIT_MODEL
+        if not os.path.isabs(init_path):
+            init_path = os.path.join(C.PROJECT_ROOT, init_path)
+        if os.path.exists(init_path):
+            agent.load(init_path)
+            print(f"[train] resumed from {init_path}", flush=True)
+        else:
+            print(f"[train] INIT_MODEL not found: {init_path}", flush=True)
     buffer = ReplayBuffer(C.OBS_DIM, C.ACTION_DIM, max_size=C.REPLAY_SIZE)
     action_rng = np.random.default_rng(C.SEED + 12345)
 
@@ -1061,10 +1070,20 @@ def train_mappo(env):
         value_coef=C.MAPPO_VALUE_COEF,
     )
 
-    total_steps = 0
+    if C.INIT_MODEL:
+        init_path = C.INIT_MODEL
+        if not os.path.isabs(init_path):
+            init_path = os.path.join(C.PROJECT_ROOT, init_path)
+        if os.path.exists(init_path):
+            agent.load(init_path)
+            print(f"[mappo] resumed from {init_path} at step {C.INIT_STEPS}", flush=True)
+        else:
+            print(f"[mappo] INIT_MODEL not found: {init_path}", flush=True)
+
+    total_steps = C.INIT_STEPS
     episode = 0
-    last_eval = 0
-    last_save = 0
+    last_eval = (total_steps // C.EVAL_EVERY) * C.EVAL_EVERY
+    last_save = (total_steps // C.SAVE_EVERY) * C.SAVE_EVERY
     best_score = -np.inf
     stats = {"actor_loss": 0.0, "value_loss": 0.0}
     train_csv = os.path.join(C.LOG_DIR, "train_log.csv")

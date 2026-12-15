@@ -142,7 +142,10 @@ BATCH_SIZE = 256
 MIN_LEARN_SIZE = 64
 GAMMA = 0.99
 TAU = 0.005
-LR = 3e-4
+LR = float(os.environ.get("NAV_LR", "3e-4"))
+# 增训/resume：指定初始 checkpoint 与初始步数（0 表示从头）
+INIT_MODEL = os.environ.get("NAV_INIT_MODEL", "").strip()
+INIT_STEPS = int(os.environ.get("NAV_INIT_STEPS", "0"))
 HIDDEN = 256
 
 RANDOM_STEPS = int(os.environ.get("NAV_RANDOM_STEPS", "25000"))
@@ -163,7 +166,7 @@ MAPPO_MINIBATCH = 256
 MAPPO_CLIP = 0.2
 MAPPO_GAMMA = 0.99
 MAPPO_LAMBDA = 0.95
-MAPPO_LR = 3e-4
+MAPPO_LR = float(os.environ.get("NAV_MAPPO_LR", "3e-4"))
 MAPPO_ENTROPY = 0.01
 MAPPO_VALUE_COEF = 0.5
 MAPPO_HIDDEN = 256

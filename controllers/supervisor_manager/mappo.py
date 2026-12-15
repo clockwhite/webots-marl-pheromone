@@ -189,3 +189,11 @@ class MAPPO:
         checkpoint = torch.load(path, map_location=self.device, weights_only=False)
         self.actor.load_state_dict(checkpoint["actor"])
         return checkpoint
+
+    def load(self, path):
+        """Resume both actor and centralized value network."""
+        checkpoint = torch.load(path, map_location=self.device, weights_only=False)
+        self.actor.load_state_dict(checkpoint["actor"])
+        if "value" in checkpoint:
+            self.value.load_state_dict(checkpoint["value"])
+        return checkpoint

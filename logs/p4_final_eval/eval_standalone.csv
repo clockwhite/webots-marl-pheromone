@@ -1,0 +1,2 @@
+success_rate,arrived_frac,mean_collisions,mean_steps,mean_first_success_step,mean_stuck_events,mean_recovery_events,score
+0.4,0.76,9.7,909.8,263.2,5.1,2.9,0.32204000000000005
