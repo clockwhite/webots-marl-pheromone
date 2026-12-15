@@ -114,7 +114,7 @@ Windows 下也可以直接双击 `run_gui.bat`，它会打开 Webots 3D 视图�
 
 ```bash
 NAV_MODE=eval_ref NAV_REFERENCE_OBS=1 NAV_REF_EPISODES=10 \
-  NAV_RECOVERY=0 NAV_FINAL_APPROACH=0 \
+  NAV_RECOVERY=0 NAV_FINAL_APPROACH=0 NAV_PARK_SLOTS=0 \
   "$WEBOTS" --batch --mode=fast --no-rendering --stdout --stderr worlds/empty.wbt
 ```
 
@@ -178,9 +178,9 @@ C(x)   = Σ_j A_j(t) / (1 + (d_geo(x,p_j) / L)^2)
 
 **P1.5 最后接近**：距离 0.18–0.30 m 时，Supervisor 低速朝目标对准并推进（forward 0.25，turn gain 2.0），到 0.18 m 内交还策略；前方声呐 >1000 时原地转向。`NAV_FINAL_APPROACH=0` 可关闭。
 
-10 局评估（best.pt + 脱困 + 最后接近）：**success 30%、arrived 78%、collisions 26.0、steps 926、score 0.327**。
+10 局评估（修复前，best.pt + 脱困 + 最后接近）：**success 30%、arrived 78%、collisions 26.0、steps 926、score 0.327**。
 
-**P1.6 上方车位 A（默认启用）**：已到达车按最近空位分配到目标上方一行（`y=0.93`，`x=-0.17..0.17`），P 控制开过去后停住，避免堵住下方进场路线；`NAV_PARK_SLOTS=0` 可关闭。10 局：success 20%、arrived 76%、collisions **14.7**、steps 937、score 0.317；碰撞比无车位版（26.0）下降 43%，success/score 在噪声内。按作业 40% 碰撞权重，最终采用这一版。
+**P1.6 上方车位 A（默认启用）**：已到达车按最近空位分配到目标上方一行（`y=0.93`，`x=-0.17..0.17`），P 控制开过去后停住，避免堵住下方进场路线；`NAV_PARK_SLOTS=0` 可关闭。修复后 10 局：success 20%、arrived 76%、collisions **13.4**、steps 935、score 0.317；修复前为 14.7/937。按作业 40% 碰撞权重，最终采用这一版。
 
 `config.py` 里几乎所有参数都能用环境变量覆盖，例如：
 `NAV_BINARIZE_SONAR=1`（复刻参考仓的 ±1 二值化）、`NAV_EVAL_EVERY`、`NAV_RANDOM_STEPS`、`NAV_MAX_TRAIN_STEPS`、`NAV_LOG_DIR`、`NAV_MODEL_DIR`。

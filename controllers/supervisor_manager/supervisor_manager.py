@@ -163,9 +163,10 @@ class EpuckEnv:
 
         # 手动重置，不用 simulationReset：后者会把 e-puck 控制器的
         # receiver 状态一起重置，导致后续动作发不到机器人。
-        wall_xy = self._randomize_walls()
-        self.pheromone.reset(self._wall_geometry())
-        positions = self._sample_spawn_positions(wall_xy)
+        self._randomize_walls()
+        wall_geometry = self._wall_geometry()
+        self.pheromone.reset(wall_geometry)
+        positions = self._sample_spawn_positions(wall_geometry)
         for i, robot in enumerate(self.robots):
             robot.getField("translation").setSFVec3f(
                 [float(positions[i, 0]), float(positions[i, 1]), 0.0]
@@ -176,9 +177,12 @@ class EpuckEnv:
             except Exception:
                 robot.setVelocity([0.0] * 6)
 
+        # 清掉上一局残留的传感器包和旧声呐，再 step 让机器人发本局第一帧；
+        # 不能 step 之后再 flush，否则会把新包丢掉、首帧观测沿用上一局旧值。
+        self.sonar.fill(0.0)
+        self._flush_receivers()
         if self.supervisor.step(self.timestep) == -1:
             raise SystemExit
-        self._flush_receivers()
 
         obs = self._read_obs()
         self.prev_dist = self._distances(obs)
@@ -224,22 +228,59 @@ class EpuckEnv:
             )
         return geometry
 
-    def _sample_spawn_positions(self, wall_xy):
-        """在 ±0.8 m 内撒点，并尽量避开墙和彼此。"""
+    @staticmethod
+    def _wall_clearance(point, wall_geometry):
+        """Distance from a 2D point to the nearest wall rectangle (0 if inside)."""
+        best = float("inf")
+        for wx, wy, yaw, half_x, half_y in wall_geometry:
+            c, s = np.cos(yaw), np.sin(yaw)
+            rel_x = float(point[0]) - wx
+            rel_y = float(point[1]) - wy
+            local_x = c * rel_x + s * rel_y
+            local_y = -s * rel_x + c * rel_y
+            dx = max(abs(local_x) - half_x, 0.0)
+            dy = max(abs(local_y) - half_y, 0.0)
+            distance = float(np.hypot(dx, dy))
+            if distance < best:
+                best = distance
+        return best
+
+    def _sample_spawn_positions(self, wall_geometry):
+        """在 ±0.8 m 内撒点，按墙矩形 + 机器人半径 + 余量避开墙，并避开彼此。"""
         positions = []
+        min_wall_clearance = C.ROBOT_RADIUS + 0.015
+        min_robot_spacing = 0.10
         for _ in range(C.NUM_ROBOTS):
-            for _ in range(200):
+            best_candidate = None
+            best_score = -float("inf")
+            for _ in range(300):
                 candidate = self.rng.uniform(-0.8, 0.8, size=2)
-                if np.min(np.linalg.norm(wall_xy - candidate, axis=1)) < 0.15:
-                    continue
-                if positions and np.min(
-                    np.linalg.norm(np.asarray(positions) - candidate, axis=1)
-                ) < 0.10:
-                    continue
-                positions.append(candidate)
-                break
+                clearance = self._wall_clearance(candidate, wall_geometry)
+                if positions:
+                    spacing = float(
+                        np.min(
+                            np.linalg.norm(
+                                np.asarray(positions) - candidate, axis=1
+                            )
+                        )
+                    )
+                else:
+                    spacing = float("inf")
+                if clearance >= min_wall_clearance and spacing >= min_robot_spacing:
+                    positions.append(candidate)
+                    break
+                score = min(
+                    clearance - min_wall_clearance,
+                    spacing - min_robot_spacing,
+                )
+                if score > best_score:
+                    best_score = score
+                    best_candidate = candidate
             else:
-                positions.append(self.rng.uniform(-0.8, 0.8, size=2))
+                if best_candidate is not None:
+                    positions.append(best_candidate)
+                else:
+                    positions.append(self.rng.uniform(-0.8, 0.8, size=2))
         return np.asarray(positions, dtype=np.float32)
 
     def _apply_recovery(self, actions):
@@ -385,6 +426,7 @@ class EpuckEnv:
         if not C.PARK_SLOTS_ENABLED:
             return
         self._assign_slots()
+        goal = np.array([C.GOAL_X, C.GOAL_Y], dtype=np.float64)
         for i, robot in enumerate(self.robots):
             slot = self.slot_assignments[i]
             if slot < 0:
@@ -396,8 +438,14 @@ class EpuckEnv:
             position = np.asarray(robot.getPosition()[:2], dtype=np.float64)
             delta = target - position
             distance = float(np.linalg.norm(delta))
+            goal_distance = float(np.linalg.norm(position - goal))
 
-            if distance < C.PARK_SLOT_TOLERANCE:
+            # 只有“到车位”和“在目标 0.18 m 内”同时满足才停；
+            # 否则继续朝车位走，避免停在 0.18 m 外被永久跳过。
+            if (
+                distance < C.PARK_SLOT_TOLERANCE
+                and goal_distance < C.ARRIVE_RADIUS
+            ):
                 actions[i] = [0.0, 0.0]
                 continue
 
@@ -590,8 +638,13 @@ class EpuckEnv:
         obs = np.zeros((C.NUM_ROBOTS, self.obs_dim), dtype=np.float32)
         for i, robot in enumerate(self.robots):
             position = positions[i]
-            dx = (C.GOAL_X - position[0]) / C.POSITION_NORM
-            dy = (C.GOAL_Y - position[1]) / C.POSITION_NORM
+            if C.REFERENCE_OBS:
+                # 参考仓：dx = targetx - x/0.97，dy = targety - y/0.97
+                dx = C.GOAL_X - position[0] / C.POSITION_NORM
+                dy = C.GOAL_Y - position[1] / C.POSITION_NORM
+            else:
+                dx = (C.GOAL_X - position[0]) / C.POSITION_NORM
+                dy = (C.GOAL_Y - position[1]) / C.POSITION_NORM
 
             if C.REFERENCE_OBS:
                 # 复刻参考仓：0..1023 -> [-1,1]（clip），再按 0.6 二值化为 ±1；
@@ -606,10 +659,17 @@ class EpuckEnv:
                     else ((-angle) % (2 * np.pi))
                 )
             else:
-                normalized_sonar = np.clip(self.sonar[i] / C.SONAR_MAX, 0.0, 1.0)
                 if C.BINARIZE_SONAR:
+                    # 与参考仓一致：0..1023 -> [-1,1]，再按 0.6 阈值二值化 ±1
+                    ref_sonar = np.clip(
+                        2.0 * self.sonar[i] / 1023.0 - 1.0, -1.0, 1.0
+                    )
                     normalized_sonar = np.where(
-                        normalized_sonar >= C.SONAR_BIN_THRESHOLD, 1.0, 0.0
+                        ref_sonar >= C.SONAR_BIN_THRESHOLD, 1.0, -1.0
+                    )
+                else:
+                    normalized_sonar = np.clip(
+                        self.sonar[i] / C.SONAR_MAX, 0.0, 1.0
                     )
                 obs[i, : C.SONAR_COUNT] = normalized_sonar
                 obs[i, 10] = self._heading(robot)
@@ -1000,6 +1060,12 @@ def run_reference_eval(env):
 
     if not C.REFERENCE_OBS:
         raise RuntimeError("eval_ref 需要同时设置 NAV_REFERENCE_OBS=1")
+
+    # 参考仓对比只跑纯 actor，关掉我们自己的规则层，避免动作被覆盖
+    C.RECOVERY_ENABLED = False
+    C.FINAL_APPROACH_ENABLED = False
+    C.PARK_SLOTS_ENABLED = False
+    C.PARK_ON_ARRIVAL = False
 
     default_path = os.path.join(
         os.path.dirname(C.PROJECT_ROOT),

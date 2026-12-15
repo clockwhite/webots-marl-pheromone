@@ -77,16 +77,31 @@ C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
 |---|---|---|---|---|---|
 | P0（网格信息素 + 复杂奖励） | 0% | 28% | 4.1 | 1000 | 0.132 |
 | 500k 基线（11 维，无信息素） | 10% | 56% | 15.7 | 948 | 0.234 |
-| 参考仓 `sac_mid`（实测） | 20% | 68% | 61.5 | 886 | 0.295 |
+| 参考仓 `sac_mid`（修复前观测） | 20% | 68% | 61.5 | 886 | 0.295 |
+| 参考仓 `sac_mid`（修复后观测/flags） | 20% | 76% | 52.1 | 889 | 0.326 |
 | P1.3 best（无规则层） | 10% | 60% | 24.9 | 948 | 0.250 |
 | P1.3 + 脱困 | 10% | 72% | 29.1 | 981 | 0.292 |
-| P1.3 + 脱困 + 最后接近（无车位） | **30%** | 78% | 26.0 | 926 | **0.327** |
-| **最终：+ 上方车位** | 20% | **76%** | **14.7** | 937 | **0.317** |
+| P1.3 + 脱困 + 最后接近（无车位，修复前） | **30%** | 78% | 26.0 | 926 | **0.327** |
+| **最终（修复后）：+ 上方车位** | 20% | **76%** | **13.4** | 935 | **0.317** |
 | P2 重训（带两层，300k） | 0% | 70% | 24.6 | 1000 | 0.280 |
 
-最终选择上方车位版：按作业 40% 碰撞权重，14.7 的碰撞明显优于 26.0；success/score 的差异在 10 局小样本噪声内。
+最终选择上方车位版：按作业 40% 碰撞权重，13.4 的碰撞明显优于无车位的 26.0，也远低于参考仓的 52.1；success/score 的差异在小样本噪声内。参考仓修复前（68%/61.5/0.295）是旧观测/旧 flags 的测量，修复后为 76%/52.1/0.326。
 
 训练曲线：`logs/p1/training_curves.png`（P1.3，500k 步；最终评估叠加了三个规则层）。
+
+### 5.1 代码审查后的修复（只改我们自己的代码）
+
+10 局结果：`logs/p1_fixed_eval/eval_standalone.csv`；参考仓重测：`logs/ref_fixed_eval/eval_reference.csv`。
+
+1. 车位停止条件：只有“距车位 <0.015 m **且** 距目标 <0.18 m”才停；修掉了停在 0.187–0.201 m 后被脱困/最后接近永久跳过的问题。
+2. reset 声呐：先清 `self.sonar` 并 flush 上一局旧包，再 `supervisor.step`，最后 `_read_obs` 读本局新包（旧代码 step 后 flush 导致首帧沿用上一局声呐）。
+3. 出生避墙：用墙矩形（含 wall4 旋转）+ 机器人半径 + 0.015 m 余量做点到 OBB 距离，fallback 取 300 次中最好的候选。
+4. 前方声呐阈值：脱困 1500→300、最后接近 1000→250、车位 2000→400（raw≈2.5/2.8/1.9 cm）。
+5. `run_reference_eval` 强制关闭脱困/最后接近/车位/停车锁存，参考对比不再被规则层覆盖。
+6. `BINARIZE_SONAR` 改为参考仓同样的 0..1023→[-1,1] 再按 0.6 二值化 ±1。
+7. `REFERENCE_OBS` 的 dy 改为 `0.9 - y/0.97`（原先 `(0.9-y)/0.97` 有约 0.0278 偏移）。
+
+修复没有重训模型；修复前后 success/arrived 基本不变，collisions 14.7→13.4、steps 937→935，说明这些 bug 是真实缺陷但剩余瓶颈仍是远掉队。
 
 ---
 
@@ -120,7 +135,7 @@ NAV_MODE=eval NAV_MODEL_PATH=models/p1/best.pt NAV_EVAL_EPISODES=10 \
 
 # 参考仓对比（关闭规则层）
 NAV_MODE=eval_ref NAV_REFERENCE_OBS=1 NAV_REF_EPISODES=10 \
-  NAV_RECOVERY=0 NAV_FINAL_APPROACH=0 "$WEBOTS" \
+  NAV_RECOVERY=0 NAV_FINAL_APPROACH=0 NAV_PARK_SLOTS=0 "$WEBOTS" \
   --batch --mode=fast --no-rendering --stdout --stderr worlds/empty.wbt
 ```
 
@@ -136,6 +151,9 @@ NAV_MODE=eval_ref NAV_REFERENCE_OBS=1 NAV_REF_EPISODES=10 \
 | `models/p1/best.pt` | 最终模型（P1.3） |
 | `docs/P1_diffusion_field_plan.md` | 信息素/脱困/最后接近/车位的设计与实验记录 |
 | `logs/p1/training_curves.png` | 训练曲线 |
+| `logs/p1_fixed_eval/eval_standalone.csv` | 修复后 10 局评估（20%/76%/13.4/935/0.317） |
+| `logs/ref_fixed_eval/eval_reference.csv` | 修复后参考仓 10 局（20%/76%/52.1/889/0.326） |
+| `docs/CODE_REVIEW.md` | 代码审查 19 条问题与修复记录 |
 | `runs/500k_baseline/` | 500k 基线归档 |
 | `runs/p1_wall_only/`、`runs/p1_ramp_failed/` | 失败实验归档 |
 
