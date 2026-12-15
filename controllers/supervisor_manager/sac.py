@@ -5,6 +5,7 @@
 """
 
 import copy
+import math
 import os
 
 import numpy as np
@@ -25,6 +26,7 @@ class SAC:
         gamma=0.99,
         tau=0.005,
         batch_size=256,
+        alpha_min=0.0,
         device=None,
     ):
         self.state_dim = state_dim
@@ -33,6 +35,7 @@ class SAC:
         self.gamma = gamma
         self.tau = tau
         self.batch_size = batch_size
+        self.alpha_min = float(alpha_min)
         self.device = torch.device(
             device if device is not None else ("cuda" if torch.cuda.is_available() else "cpu")
         )
@@ -108,6 +111,9 @@ class SAC:
         self.alpha_optimizer.zero_grad()
         alpha_loss.backward()
         self.alpha_optimizer.step()
+        if self.alpha_min > 0.0:
+            with torch.no_grad():
+                self.log_alpha.clamp_(min=math.log(self.alpha_min))
 
         with torch.no_grad():
             for param, target_param in zip(self.critic.parameters(), self.critic_target.parameters()):

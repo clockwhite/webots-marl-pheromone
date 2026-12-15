@@ -180,7 +180,7 @@ C(x)   = Σ_j A_j(t) / (1 + (d_geo(x,p_j) / L)^2)
 
 10 局评估（修复前，best.pt + 脱困 + 最后接近）：**success 30%、arrived 78%、collisions 26.0、steps 926、score 0.327**。
 
-**P1.6 上方车位 A（默认启用）**：已到达车按最近空位分配到目标上方一行（`y=0.93`，`x=-0.17..0.17`），P 控制开过去后停住，避免堵住下方进场路线；`NAV_PARK_SLOTS=0` 可关闭。修复后 10 局：success 20%、arrived 76%、collisions **13.4**、steps 935、score 0.317；修复前为 14.7/937。按作业 40% 碰撞权重，最终采用这一版。
+**P1.6 上方车位 A（默认启用）**：4 个上方车位（`y=0.93`，`x=-0.15,-0.05,0.05,0.15`）+ 1 个下方车位（`(0, 0.75)`，最后一台专用）。前 4 台到达车停上方，第 5 台自动拿下方车位，从下方直接进场；`NAV_PARK_SLOTS=0` 可关闭。10 局：success **30%**、arrived **80%**、collisions 14.0、steps **905**、score **0.339**；旧 5 个上方车位为 20%/76%/13.4/935/0.317。
 
 `config.py` 里几乎所有参数都能用环境变量覆盖，例如：
 `NAV_BINARIZE_SONAR=1`（复刻参考仓的 ±1 二值化）、`NAV_EVAL_EVERY`、`NAV_RANDOM_STEPS`、`NAV_MAX_TRAIN_STEPS`、`NAV_LOG_DIR`、`NAV_MODEL_DIR`。

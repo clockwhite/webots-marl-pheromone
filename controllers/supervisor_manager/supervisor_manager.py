@@ -92,7 +92,7 @@ class EpuckEnv:
 
         # P1.6 上方车位
         self.slot_assignments = np.full(C.NUM_ROBOTS, -1, dtype=np.int32)
-        self.slot_occupied = np.zeros(len(C.PARK_SLOT_XS), dtype=bool)
+        self.slot_occupied = np.zeros(len(C.PARK_SLOTS), dtype=bool)
 
         self._refresh_nodes()
         self._init_comm()
@@ -408,15 +408,26 @@ class EpuckEnv:
                 continue
             free_slots = [
                 s
-                for s in range(len(C.PARK_SLOT_XS))
+                for s in range(len(C.PARK_SLOTS))
                 if not self.slot_occupied[s]
             ]
             if not free_slots:
                 continue
+            assigned = int(np.sum(self.slot_occupied))
+            if assigned < C.PARK_SLOT_UPPER_COUNT:
+                candidates = [
+                    s for s in free_slots if s < C.PARK_SLOT_UPPER_COUNT
+                ]
+            else:
+                candidates = [
+                    s for s in free_slots if s >= C.PARK_SLOT_UPPER_COUNT
+                ]
+            if not candidates:
+                candidates = free_slots
             best = min(
-                free_slots,
-                key=lambda s: (position[0] - C.PARK_SLOT_XS[s]) ** 2
-                + (position[1] - C.PARK_SLOT_Y) ** 2,
+                candidates,
+                key=lambda s: (position[0] - C.PARK_SLOTS[s][0]) ** 2
+                + (position[1] - C.PARK_SLOTS[s][1]) ** 2,
             )
             self.slot_assignments[i] = best
             self.slot_occupied[best] = True
@@ -432,9 +443,7 @@ class EpuckEnv:
             if slot < 0:
                 continue
 
-            target = np.array(
-                [C.PARK_SLOT_XS[slot], C.PARK_SLOT_Y], dtype=np.float64
-            )
+            target = np.array(C.PARK_SLOTS[slot], dtype=np.float64)
             position = np.asarray(robot.getPosition()[:2], dtype=np.float64)
             delta = target - position
             distance = float(np.linalg.norm(delta))
@@ -920,6 +929,7 @@ def train(env):
         gamma=C.GAMMA,
         tau=C.TAU,
         batch_size=C.BATCH_SIZE,
+        alpha_min=C.ALPHA_MIN,
     )
     buffer = ReplayBuffer(C.OBS_DIM, C.ACTION_DIM, max_size=C.REPLAY_SIZE)
     action_rng = np.random.default_rng(C.SEED + 12345)

@@ -61,7 +61,7 @@ REWARD_SONAR_PENALTY = 0.0
 REWARD_TEAM_PROGRESS_SCALE = 0.0
 REWARD_TEAM_SPREAD_PENALTY = 0.0
 REWARD_SUCCESS_BONUS = 0.0
-REWARD_TEAM_WORST_SCALE = 0.0
+REWARD_TEAM_WORST_SCALE = 3.0  # 最远那台车的距离进度，5 台共享：把注意力放到掉队的车上
 
 # 到达后停车：连续 PARK_STEPS 步在 PARK_RADIUS 内就把动作置零，避免在目标点互挤
 PARK_ON_ARRIVAL = os.environ.get("NAV_PARK_ON_ARRIVAL", "0") == "1"
@@ -93,8 +93,16 @@ FINAL_APPROACH_FRONT_SONAR = 250.0  # raw≈2.8 cm（旧值 1000≈1.3 cm，太�
 
 # P1.6 上方车位 A：已到达车开到目标上方一行 5 个车位再停，避免堵住下方进场路线
 PARK_SLOTS_ENABLED = os.environ.get("NAV_PARK_SLOTS", "1") == "1"
-PARK_SLOT_XS = (-0.17, -0.085, 0.0, 0.085, 0.17)
-PARK_SLOT_Y = 0.93
+# 4 个上方车位 + 1 个下方车位(0,0.75)：前 4 台到达车停上方，最后一台
+# 自动拿到下方车位，从下方进场，不再被 4 台已停车堵住。
+PARK_SLOTS = (
+    (-0.15, 0.93),
+    (-0.05, 0.93),
+    (0.05, 0.93),
+    (0.15, 0.93),
+    (0.0, 0.75),
+)
+PARK_SLOT_UPPER_COUNT = 4
 PARK_SLOT_TOLERANCE = 0.015
 PARK_SLOT_FORWARD_GAIN = 4.0
 PARK_SLOT_MAX_FORWARD = 0.35
@@ -144,6 +152,8 @@ SAVE_EVERY = int(os.environ.get("NAV_SAVE_EVERY", "20000"))
 # P1.3 与 500k 基线对齐
 MAX_TRAIN_STEPS = int(os.environ.get("NAV_MAX_TRAIN_STEPS", "500000"))
 LEARN_EVERY = int(os.environ.get("NAV_LEARN_EVERY", "1"))
+# SAC 温度下限：防止 alpha 塌到 0.001–0.004 后完全停止探索
+ALPHA_MIN = float(os.environ.get("NAV_ALPHA_MIN", "0.01"))
 
 # 控制器的工作目录是 controllers/supervisor_manager，向上三级才是项目根目录
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
