@@ -2,7 +2,7 @@
 
 - 日期：2026-12-15
 - 任务：5 台 e-puck 在 2×2 m 场地内避开 7 面墙，聚集到目标点 `(0, 0.9)`
-- 最终模型：`models/p1/best.pt`（P3 的最远车团队奖励 + alpha 下限模型训练中）
+- 最终模型：`models/p1/best.pt`（P1.3 + 4 上 1 下，代理分最佳）；P4 `models/p4/final.pt` 作为替代（success 40%、collisions 9.7、score 0.322）
 - 最终执行配置：`NAV_RECOVERY=1`、`NAV_FINAL_APPROACH=1`、`NAV_PARK_SLOTS=1`（三个规则层默认开启）；车位为 **4 个上方 + 1 个下方（最后一台专用）**
 - 10 局评估（4 上 + 1 下车位）：**success 30% / arrived 80% / collisions 14.0 / steps 905 / score 0.339**
 
@@ -86,6 +86,7 @@ C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
 | **车位优化：4 上 + 1 下（最后一台专用）** | **30%** | **80%** | 14.0 | **905** | **0.339** |
 | P4 增训 best.pt（200k from P1.3，独立 10 局） | 20% | 74% | 8.6 | 940 | 0.308 |
 | P4 增训 final.pt（200k，独立 10 局） | **40%** | 76% | **9.7** | 910 | 0.322 |
+| MAPPO（300k 完成：202k 部分 + 98k resume，独立 10 局） | 0% | 28% | 9.2 | 1000 | 0.112 |
 | P3 重训（最远车团队奖励 3.0 + alpha 下限 0.01 + 4上1下，300k） | 30% | 62% | 9.6 | 956 | 0.257 |
 | P2 重训（带两层，300k） | 0% | 70% | 24.6 | 1000 | 0.280 |
 
@@ -129,7 +130,7 @@ C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
   - 训练：`NAV_MODE=train_mappo NAV_MAX_TRAIN_STEPS=300000 NAV_LOG_DIR=logs/mappo NAV_MODEL_DIR=models/mappo`；日志 `logs/mappo/`、模型 `models/mappo/`。
   - 评估：`NAV_MODE=eval NAV_MODEL_PATH=models/mappo/best.pt NAV_EVAL_EPISODES=10`；`run_eval` 检测到 checkpoint 没有 `critic_target` 会自动只加载 actor（也可用 `NAV_ACTOR_ONLY=1` 强制）。
   - 与 SAC 共用同一个 `EpuckEnv`、22 维观测、简化奖励 + 最远车团队奖励 3.0、4 上 1 下车位和三个规则层；训练/评估一致。
-  - **试训结果（部分）**：跑到 205,240/300,000 步时被系统“内存不足”回收机制停止（不是训练报错；当时无残留 Webots 进程，之后未自动重启）。3 局 eval 最好 0.250（141568 步：33.3%/60%/11.7/950）；训练最后 20 局 arrived 0.31、success 0；未超过 0.339。部分日志/模型/曲线已保存在 `logs/mappo/`、`models/mappo/`（`best.pt` 在 141568 步）。
+  - **完成 300k（202k 部分 + 98k resume）**：第一次到 205,240 步被系统内存回收停止；之后从 `step_202240.pt` resume 到 300k。3 局 eval 最好 **0.293**（280,832 步：33.3%/73.3%/17.0/1000）；**独立 10 局 0%/28%/9.2/1000/0.112**；最后 20 局 arrived 0.35、success 0.05；多局 0 台到达，不稳定。MAPPO 不是最终模型；日志/模型在 `logs/mappo_resume/`、`models/mappo_resume/`。
 
 ---
 
