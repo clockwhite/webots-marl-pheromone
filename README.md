@@ -91,6 +91,19 @@ NAV_MODE=train NAV_MAX_TRAIN_STEPS=500 NAV_RANDOM_STEPS=100 \
 
 P1 默认跑 300k 步；`logs/p1`、`models/p1` 可以用 `NAV_LOG_DIR`、`NAV_MODEL_DIR` 覆盖。
 
+**MAPPO（CTDE，可选算法对比）**：
+
+```bash
+NAV_MODE=train_mappo NAV_MAX_TRAIN_STEPS=300000 \
+  NAV_LOG_DIR=logs/mappo NAV_MODEL_DIR=models/mappo "$WEBOTS" \
+  --batch --mode=fast --no-rendering --stdout --stderr worlds/empty.wbt
+
+NAV_MODE=eval NAV_MODEL_PATH=models/mappo/best.pt NAV_EVAL_EPISODES=10 "$WEBOTS" \
+  --batch --mode=fast --no-rendering --stdout --stderr worlds/empty.wbt
+```
+
+MAPPO 用共享 actor（22 维局部观测）+ 集中 critic（5×22 联合观测、团队奖励均值）；`run_eval` 检测到非 SAC checkpoint 会自动只加载 actor。
+
 ### 3.3 评估 / 看效果
 
 ```bash
