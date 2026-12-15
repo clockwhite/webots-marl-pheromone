@@ -84,6 +84,7 @@ C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
 | P1.3 + 脱困 + 最后接近（无车位，修复前） | **30%** | 78% | 26.0 | 926 | **0.327** |
 | 修复后：5 个上方车位 | 20% | 76% | **13.4** | 935 | 0.317 |
 | **车位优化：4 上 + 1 下（最后一台专用）** | **30%** | **80%** | 14.0 | **905** | **0.339** |
+| P3 重训（最远车团队奖励 3.0 + alpha 下限 0.01 + 4上1下，300k） | 30% | 62% | 9.6 | 956 | 0.257 |
 | P2 重训（带两层，300k） | 0% | 70% | 24.6 | 1000 | 0.280 |
 
 最终选择 **4 上 + 1 下车位**：最后一台车自动拿下方车位 `(0, 0.75)`，从下方直接进场，不再被 4 台已停车堵住。10 局 success 30% / arrived 80% / collisions 14.0 / steps 905 / score 0.339；剩余 4/5 的最后一台都在 0.76–1.27 m（远掉队），不再是“到附近进不去”。按作业 40% 碰撞权重，14.0 远低于参考仓的 52.1。参考仓修复前（68%/61.5/0.295）是旧观测/旧 flags 的测量，修复后为 76%/52.1/0.326。
@@ -108,7 +109,11 @@ C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
 
 - **车位优化**：4 个上方车位（`y=0.93`，`x=-0.15,-0.05,0.05,0.15`）+ 1 个下方车位 `(0, 0.75)`。前 4 台到达车停上方，第 5 台自动拿下方车位，从下方直接进场。10 局：success 30%、arrived 80%、collisions 14.0、steps 905、score 0.339（`logs/p1_slots2_eval/`）。剩余 4/5 的最后一台在 0.76–1.27 m，不再是“到附近进不去”。
 - **连续场跟随实验（失败，已回退）**：把脱困阶段 2 改成连续沿信息素 ascent 直到到达，10 局 success 10%、arrived 50%、collisions 16.4、score 0.212；`recovery_events` 平均 72，梯度在轨迹上震荡。日志保留在 `logs/p1_continuous_eval/`；代码已回退到 150 步占空比版。
-- **P3 训练（进行中）**：`REWARD_TEAM_WORST_SCALE=3.0`（最远车距离进度作为团队奖励）+ `ALPHA_MIN=0.01`（防止温度塌缩）+ 4 上 1 下车位 + 三个规则层（训练/评估一致），300k 步、25k 随机预热；日志 `logs/p3/`、模型 `models/p3/`。完成后 10 局评估；若仍 4/5 就上 MAPPO（centralized critic + shared actor）。
+- **P3 训练（完成，未超过最终版）**：`REWARD_TEAM_WORST_SCALE=3.0`（最远车距离进度作为团队奖励）+ `ALPHA_MIN=0.01`（防止温度塌缩）+ 4 上 1 下车位 + 三个规则层（训练/评估一致），300k 步、25k 随机预热；日志 `logs/p3/`、模型 `models/p3/`。
+  - 训练最后 20 局：return 204.3、arrived 0.85、success 0.35、collisions 11.6，alpha 稳定在 0.01；
+  - 3 局 eval 最好：success 66.7%、arrived 93.3%、collisions 6.3、steps 808、score 0.412（286407 步）；
+  - **10 局 eval：success 30%、arrived 62%、collisions 9.6、steps 956、score 0.257**（`logs/p3_eval/`）；有两局 0 台到达。
+  - 10 局没有超过 P1.3 + 4上1下车位的 0.339，因此最终仍用 P1.3 模型；P3 作为消融/失败实验保留。
 - **MAPPO（已实现，自检通过，待 P3 评估后训练 300k）**：
   - `controllers/supervisor_manager/mappo.py`：共享 Actor（22 维局部观测）+ 集中 Critic（5×22=110 维联合观测，团队奖励均值）+ PPO（GAE λ=0.95、clip 0.2、epochs 10、minibatch 256、entropy 0.01、lr 3e-4）。
   - 训练：`NAV_MODE=train_mappo NAV_MAX_TRAIN_STEPS=300000 NAV_LOG_DIR=logs/mappo NAV_MODEL_DIR=models/mappo`；日志 `logs/mappo/`、模型 `models/mappo/`。
