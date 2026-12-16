@@ -63,6 +63,19 @@ REWARD_TEAM_SPREAD_PENALTY = 0.0
 REWARD_SUCCESS_BONUS = 0.0
 REWARD_TEAM_WORST_SCALE = 3.0  # 最远那台车的距离进度，5 台共享：把注意力放到掉队的车上
 
+# P5：测地距离势场奖励（墙感知最短路）
+# 用 Dijkstra 从目标点算出的绕墙最短距离 d_geo 替换直线距离；
+# 进度奖励 = (d_geo_prev - d_geo_curr) * SCALE（势能差，来回抵消，不刷分），
+# 最远车团队奖励与时间特征（no_progress/regret）也使用 d_geo。
+REWARD_GEODESIC = os.environ.get("NAV_GEODESIC", "1") == "1"
+GEODESIC_GRID_SIZE = 60
+GEODESIC_HALF_EXTENT = 1.0
+# 靠近墙的负奖励：机器人中心到最近墙面的净距 < MARGIN 时线性扣分
+REWARD_WALL_CLEARANCE_PENALTY = float(
+    os.environ.get("NAV_WALL_CLEARANCE_PENALTY", "0.05")
+)
+WALL_CLEARANCE_MARGIN = 0.07  # m
+
 # 到达后停车：连续 PARK_STEPS 步在 PARK_RADIUS 内就把动作置零，避免在目标点互挤
 PARK_ON_ARRIVAL = os.environ.get("NAV_PARK_ON_ARRIVAL", "0") == "1"
 PARK_STEPS = 3

@@ -1,8 +1,8 @@
 # 多智能体聚集 + 避障：最终结果与实现说明
 
-- 日期：2026-12-15
+- 日期：2026-12-16
 - 任务：5 台 e-puck 在 2×2 m 场地内避开 7 面墙，聚集到目标点 `(0, 0.9)`
-- 最终模型：`models/p1/best.pt`（P1.3 + 4 上 1 下，代理分最佳）；P4 `models/p4/final.pt` 作为替代（success 40%、collisions 9.7、score 0.322）
+- 最终模型：`models/p1/best.pt`（P1.3 + 4 上 1 下，代理分最佳）；P4 `models/p4/final.pt` 作为替代（success 40%、collisions 9.7、score 0.322）；P5（测地距离势场奖励）未超过 P1.3（独立 10 局 0.291）
 - 最终执行配置：`NAV_RECOVERY=1`、`NAV_FINAL_APPROACH=1`、`NAV_PARK_SLOTS=1`（三个规则层默认开启）；车位为 **4 个上方 + 1 个下方（最后一台专用）**
 - 10 局评估（4 上 + 1 下车位）：**success 30% / arrived 80% / collisions 14.0 / steps 905 / score 0.339**
 
@@ -89,6 +89,8 @@ C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
 | MAPPO（300k 完成：202k 部分 + 98k resume，独立 10 局） | 0% | 28% | 9.2 | 1000 | 0.112 |
 | P3 重训（最远车团队奖励 3.0 + alpha 下限 0.01 + 4上1下，300k） | 30% | 62% | 9.6 | 956 | 0.257 |
 | P2 重训（带两层，300k） | 0% | 70% | 24.6 | 1000 | 0.280 |
+| **P5 测地距离势场奖励（500k，best.pt，独立 10 局）** | 30% | 68% | **8.2** | 907 | 0.291 |
+| P5 final.pt（500k 末尾，独立 10 局） | 10% | 62% | 10.5 | 973 | 0.253 |
 
 最终选择 **4 上 + 1 下车位**：最后一台车自动拿下方车位 `(0, 0.75)`，从下方直接进场，不再被 4 台已停车堵住。10 局 success 30% / arrived 80% / collisions 14.0 / steps 905 / score 0.339；剩余 4/5 的最后一台都在 0.76–1.27 m（远掉队），不再是“到附近进不去”。按作业 40% 碰撞权重，14.0 远低于参考仓的 52.1。参考仓修复前（68%/61.5/0.295）是旧观测/旧 flags 的测量，修复后为 76%/52.1/0.326。
 
@@ -131,6 +133,33 @@ C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
   - 评估：`NAV_MODE=eval NAV_MODEL_PATH=models/mappo/best.pt NAV_EVAL_EPISODES=10`；`run_eval` 检测到 checkpoint 没有 `critic_target` 会自动只加载 actor（也可用 `NAV_ACTOR_ONLY=1` 强制）。
   - 与 SAC 共用同一个 `EpuckEnv`、22 维观测、简化奖励 + 最远车团队奖励 3.0、4 上 1 下车位和三个规则层；训练/评估一致。
   - **完成 300k（202k 部分 + 98k resume）**：第一次到 205,240 步被系统内存回收停止；之后从 `step_202240.pt` resume 到 300k。3 局 eval 最好 **0.293**（280,832 步：33.3%/73.3%/17.0/1000）；**独立 10 局 0%/28%/9.2/1000/0.112**；最后 20 局 arrived 0.35、success 0.05；多局 0 台到达，不稳定。MAPPO 不是最终模型；日志/模型在 `logs/mappo_resume/`、`models/mappo_resume/`。
+
+### 5.3 P5：墙感知测地距离势场奖励（2026-12-16）
+
+**动机**：原奖励用直线距离进度，车朝墙走也会“距离下降”，策略容易顶墙；用规划算法算出绕墙最短路径的测地距离场 `d_geo`，把奖励精确化为沿最短路径的进度。
+
+**实现**：
+- 新增 `controllers/supervisor_manager/distance_field.py`：60×60 网格、墙按机器人半径膨胀后不可通行、每局 `reset` 后按随机墙位从目标点跑 Dijkstra（8 邻接、不切墙角），得到每个格子的 `d_geo`（m）；5 台车共享同一场，只在训练奖励中使用。
+- 奖励（势能差，非一次性格子奖励）：
+  ```
+  r = 10 × (d_geo_prev - d_geo_curr)          # Φ(s')-Φ(s)，Φ=-d_geo，来回抵消不刷分
+    + 3.0 × (max d_geo_prev - max d_geo_curr)  # 最远车团队进度（同样用测地距离）
+    - 0.05 × clip((0.07 - wall_clearance)/0.07, 0, 1)  # 离墙 <7cm 线性扣分
+    + 0.6 × [距离 < 0.18]
+    - 0.5 × 新碰撞事件 - 0.01
+  ```
+- 时间特征 `no_progress` / `regret` 也改用 `d_geo`；观测仍是 22 维，网络结构不变。
+- 开关：`NAV_GEODESIC=0` 可退回直线距离；`NAV_WALL_CLEARANCE_PENALTY` 调近墙惩罚权重。
+- 单测：无墙时测地距离≈直线距离；横墙前方点会正确绕行（1.105 m → 1.424 m）；Webots 无渲染 20 步 smoke 通过。
+
+**训练与评估**（从零 500k 步、25k 随机预热、4上1下+三层、每 20k 3 局 eval，日志 `logs/p5/`、模型 `models/p5/`）：
+- 训练内 3 局 eval 最好 **0.445**（245,446 步：success 100%、arrived 100%、collisions 7.0、steps 773）；另有 389,652 步 0.426（100%/100%/14.0）。`best.pt` 即 245k。
+- **独立 10 局**：
+  - `best.pt`：success **30%**、arrived **68%**、collisions **8.2**、steps 907、score **0.291**（`logs/p5_eval_best/`）；
+  - `final.pt`：10%/62%/10.5/973/0.253（`logs/p5_eval_final/`）；
+  - `step_389652.pt`：30%/66%/12.6/928/0.278（`logs/p5_eval_389/`）；
+  - `step_224855.pt`：10%/66%/14.0/997/0.265（`logs/p5_eval_224/`）。
+- 结论：**代理分 0.291 未超过 P1.3+4上1下 的 0.339**（arrived 68% < 80%）；但 collision 8.2 是所有 SAC 独立 10 局里最低的，说明测地势场+近墙惩罚确实改善了碰撞，远掉队（ep1/3/7/8/9 有 1–5 台没到）仍是瓶颈。训练内 3 局 100% 是小样本乐观值。P5 不替换最终模型，作为奖励设计消融保留。
 
 ---
 
@@ -176,7 +205,10 @@ NAV_MODE=eval_ref NAV_REFERENCE_OBS=1 NAV_REF_EPISODES=10 \
 |---|---|
 | `controllers/supervisor_manager/supervisor_manager.py` | 环境、观测、奖励、训练/评估、三层规则 |
 | `controllers/supervisor_manager/pheromone.py` | 墙体隔离测地信息素场 |
+| `controllers/supervisor_manager/distance_field.py` | P5 墙感知目标测地距离场（Dijkstra） |
 | `controllers/supervisor_manager/config.py` | 所有参数（奖励/信息素/规则层） |
+| `models/p5/best.pt` | P5 测地势场奖励最佳模型（未选为最终模型） |
+| `logs/p5/`、`logs/p5_eval_best/` 等 | P5 训练日志、3 局 eval 与独立 10 局评估 |
 | `models/p1/best.pt` | 最终模型（P1.3） |
 | `docs/P1_diffusion_field_plan.md` | 信息素/脱困/最后接近/车位的设计与实验记录 |
 | `logs/p1/training_curves.png` | 训练曲线 |

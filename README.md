@@ -106,6 +106,8 @@ MAPPO 用共享 actor（22 维局部观测）+ 集中 critic（5×22 联合观�
 
 > MAPPO 已完成 300k（202k 部分 + 98k resume）：3 局 eval 最好 0.293（280,832 步），独立 10 局 0%/28%/9.2/1000/0.112，多局 0 台到达；不稳定，不采用。日志/模型在 `logs/mappo_resume/`、`models/mappo_resume/`。最终仍是 P1.3 + 4上1下（0.339）；P4 `final.pt`（40%/76%/9.7/0.322）可作为替代。
 
+> **P5 测地距离势场奖励**（`NAV_GEODESIC=1` 默认开启，`distance_field.py`）：用目标点 Dijkstra 测地距离 `d_geo` 的势能差替代直线进度，并加离墙 <7cm 线性扣分。500k 训练后独立 10 局：`models/p5/best.pt` **30%/68%/8.2/907/0.291**（collision 最低，但 arrived 低于 P1.3，未替换最终模型）。详见 `docs/FINAL_RESULTS.md` 5.3。
+
 ### 3.3 评估 / 看效果
 
 ```bash
@@ -198,7 +200,7 @@ C(x)   = Σ_j A_j(t) / (1 + (d_geo(x,p_j) / L)^2)
 **P1.6 上方车位 A（默认启用）**：4 个上方车位（`y=0.93`，`x=-0.15,-0.05,0.05,0.15`）+ 1 个下方车位（`(0, 0.75)`，最后一台专用）。前 4 台到达车停上方，第 5 台自动拿下方车位，从下方直接进场；`NAV_PARK_SLOTS=0` 可关闭。10 局：success **30%**、arrived **80%**、collisions 14.0、steps **905**、score **0.339**；旧 5 个上方车位为 20%/76%/13.4/935/0.317。
 
 `config.py` 里几乎所有参数都能用环境变量覆盖，例如：
-`NAV_BINARIZE_SONAR=1`（复刻参考仓的 ±1 二值化）、`NAV_EVAL_EVERY`、`NAV_RANDOM_STEPS`、`NAV_MAX_TRAIN_STEPS`、`NAV_LOG_DIR`、`NAV_MODEL_DIR`。
+`NAV_BINARIZE_SONAR=1`（复刻参考仓的 ±1 二值化）、`NAV_GEODESIC=0`（关闭测地势场奖励，回退直线距离）、`NAV_WALL_CLEARANCE_PENALTY`、`NAV_EVAL_EVERY`、`NAV_RANDOM_STEPS`、`NAV_MAX_TRAIN_STEPS`、`NAV_LOG_DIR`、`NAV_MODEL_DIR`。
 
 ## 6. 与参考仓的关键差异
 

@@ -35,6 +35,7 @@ if HERE not in sys.path:
 from controller import Supervisor
 
 import config as C
+from distance_field import GoalDistanceField
 from mappo import MAPPO
 from pheromone import PheromoneField
 from replay_buffer import ReplayBuffer
@@ -60,6 +61,10 @@ class EpuckEnv:
         self.stuck_flags = np.zeros(C.NUM_ROBOTS, dtype=np.float32)
         self.position_history = deque(maxlen=C.STUCK_WINDOW)
         self.prev_dist = np.zeros(C.NUM_ROBOTS, dtype=np.float32)
+        self.prev_geo = np.zeros(C.NUM_ROBOTS, dtype=np.float64)
+        self.geo_distances = np.zeros(C.NUM_ROBOTS, dtype=np.float64)
+        self.wall_geometry = []
+        self.wall_clearances = np.full(C.NUM_ROBOTS, np.inf, dtype=np.float64)
         self.sonar = np.zeros((C.NUM_ROBOTS, C.SONAR_COUNT), dtype=np.float32)
         self.last_collision_flags = np.zeros(C.NUM_ROBOTS, dtype=np.float32)
         self.closed = False
@@ -75,6 +80,12 @@ class EpuckEnv:
             max_sources=C.PHEROMONE_MAX_SOURCES,
             robot_radius=C.ROBOT_RADIUS,
             refresh_every=C.PHEROMONE_REFRESH_EVERY,
+        )
+        # P5：墙感知测地距离场（从目标点 Dijkstra），所有车共享
+        self.goal_field = GoalDistanceField(
+            size=C.GEODESIC_GRID_SIZE,
+            half_extent=C.GEODESIC_HALF_EXTENT,
+            robot_radius=C.ROBOT_RADIUS,
         )
         self.trajectories = [[] for _ in range(C.NUM_ROBOTS)]
         self.best_dist = np.full(C.NUM_ROBOTS, np.inf, dtype=np.float64)
@@ -166,7 +177,9 @@ class EpuckEnv:
         # receiver 状态一起重置，导致后续动作发不到机器人。
         self._randomize_walls()
         wall_geometry = self._wall_geometry()
+        self.wall_geometry = wall_geometry
         self.pheromone.reset(wall_geometry)
+        self.goal_field.reset(wall_geometry, (C.GOAL_X, C.GOAL_Y))
         positions = self._sample_spawn_positions(wall_geometry)
         for i, robot in enumerate(self.robots):
             robot.getField("translation").setSFVec3f(
@@ -185,14 +198,20 @@ class EpuckEnv:
         if self.supervisor.step(self.timestep) == -1:
             raise SystemExit
 
-        obs = self._read_obs()
-        self.prev_dist = self._distances(obs)
-        self.best_dist = self.prev_dist.astype(np.float64).copy()
-        self.no_progress[:] = 0
-
         positions_now = np.asarray(
             [robot.getPosition()[:2] for robot in self.robots], dtype=np.float64
         )
+        self.geo_distances = self._geodesic_distances(positions_now)
+        self.best_dist = self.geo_distances.astype(np.float64).copy()
+        self.wall_clearances = np.array(
+            [self._wall_clearance(p, wall_geometry) for p in positions_now],
+            dtype=np.float64,
+        )
+        obs = self._read_obs()
+        self.prev_dist = self._distances(obs)
+        self.prev_geo = self.geo_distances.copy()
+        self.no_progress[:] = 0
+
         self.pos_history_50.clear()
         self.pos_history_50.append(positions_now.copy())
         for i in range(C.NUM_ROBOTS):
@@ -508,6 +527,12 @@ class EpuckEnv:
             [robot.getPosition()[:2] for robot in self.robots], dtype=np.float64
         )
         distances = np.linalg.norm(positions - goal, axis=1)
+        geo_distances = self._geodesic_distances(positions)
+        self.geo_distances = geo_distances
+        self.wall_clearances = np.array(
+            [self._wall_clearance(p, self.wall_geometry) for p in positions],
+            dtype=np.float64,
+        )
 
         # ---- 轨迹记录 + 信息素时间推进 ----
         for i in range(C.NUM_ROBOTS):
@@ -532,9 +557,9 @@ class EpuckEnv:
         if self.first_success_step < 0 and np.any(distances < C.ARRIVE_RADIUS):
             self.first_success_step = self.steps
 
-        # ---- 时间特征 ----
-        improved = distances < self.best_dist - C.NO_PROGRESS_BEST_EPS
-        self.best_dist[improved] = distances[improved]
+        # ---- 时间特征（P5：使用测地距离，绕墙时也能正确判断“有进展”） ----
+        improved = geo_distances < self.best_dist - C.NO_PROGRESS_BEST_EPS
+        self.best_dist[improved] = geo_distances[improved]
         self.no_progress = np.where(improved, 0, self.no_progress + 1)
         self.pos_history_50.append(positions.copy())
 
@@ -597,7 +622,7 @@ class EpuckEnv:
         self.stuck_prev = no_progress_stuck
 
         rewards = self._reward(
-            distances, collision_events, success, self.stuck_flags
+            distances, geo_distances, collision_events, success, self.stuck_flags
         )
 
         info = {
@@ -605,6 +630,8 @@ class EpuckEnv:
             "success": success,
             "timeout": timeout,
             "distances": distances,
+            "geodesic_distances": geo_distances,
+            "wall_clearances": self.wall_clearances,
             "arrived": distances < C.ARRIVE_RADIUS,
             "collisions": self.episode_collisions,
             "collision_events": collision_events,
@@ -619,6 +646,7 @@ class EpuckEnv:
             "slots": int(np.sum(self.slot_assignments >= 0)),
         }
         self.prev_dist = distances
+        self.prev_geo = geo_distances
         return obs, rewards, done, info
 
     # ------------------------------------------------------------------ 观测 / 奖励
@@ -696,7 +724,7 @@ class EpuckEnv:
 
             # 时间特征
             obs[i, 11] = min(self.no_progress[i] / C.NO_PROGRESS_NORM, 1.0)
-            regret = (distances[i] - self.best_dist[i]) / C.REGRET_NORM
+            regret = (self.geo_distances[i] - self.best_dist[i]) / C.REGRET_NORM
             obs[i, 12] = float(np.clip(regret, 0.0, 1.0))
             if len(self.pos_history_50) >= 2:
                 displacement = np.linalg.norm(
@@ -754,23 +782,46 @@ class EpuckEnv:
         dy = obs[:, 9].astype(np.float64) * C.POSITION_NORM
         return np.sqrt(dx * dx + dy * dy)
 
-    def _reward(self, distances, collision_events, success=False, stuck_flags=None):
-        progress = (self.prev_dist - distances) * C.REWARD_PROGRESS_SCALE
+    def _geodesic_distances(self, positions):
+        positions = np.asarray(positions, dtype=np.float64)
+        if C.REWARD_GEODESIC:
+            return self.goal_field.distances(positions)
+        goal = np.array([C.GOAL_X, C.GOAL_Y], dtype=np.float64)
+        return np.linalg.norm(positions - goal, axis=1)
+
+    def _reward(
+        self,
+        distances,
+        geo_distances,
+        collision_events,
+        success=False,
+        stuck_flags=None,
+    ):
+        # P5：势能差奖励 Φ(s')-Φ(s)，Φ=-d_geo；绕墙最短路径进度，来回抵消。
+        progress = (self.prev_geo - geo_distances) * C.REWARD_PROGRESS_SCALE
         team_progress = (
-            (float(np.mean(self.prev_dist)) - float(np.mean(distances)))
+            (float(np.mean(self.prev_geo)) - float(np.mean(geo_distances)))
             * C.REWARD_TEAM_PROGRESS_SCALE
         )
-        # 专门奖励“最差那台”的距离下降，逼策略去救掉队的
+        # 专门奖励“最差那台”的测地距离下降，逼策略去救掉队的
         worst_progress = (
-            float(np.max(self.prev_dist)) - float(np.max(distances))
+            float(np.max(self.prev_geo)) - float(np.max(geo_distances))
         ) * C.REWARD_TEAM_WORST_SCALE
         spread = float(np.std(distances))
         arrived = (distances < C.ARRIVE_RADIUS).astype(np.float32)
         sonar_load = np.clip(self.sonar / C.SONAR_MAX, 0.0, 1.0).sum(axis=1)
+        # 墙附近负奖励：离墙越近扣得越多（只在 MARGIN 内生效）
+        wall_penalty = C.REWARD_WALL_CLEARANCE_PENALTY * np.clip(
+            (C.WALL_CLEARANCE_MARGIN - self.wall_clearances)
+            / C.WALL_CLEARANCE_MARGIN,
+            0.0,
+            1.0,
+        )
         rewards = (
             progress
             + team_progress
             + worst_progress
+            - wall_penalty
             - C.REWARD_TIME_PENALTY
             - C.REWARD_SONAR_PENALTY * sonar_load
             - C.REWARD_TEAM_SPREAD_PENALTY * spread
@@ -1383,6 +1434,8 @@ def smoke(env):
         if t % 10 == 0 or fixed_action == "park":
             print(
                 f"[smoke] t={t} dist={np.round(info['distances'], 3)} "
+                f"geo={np.round(info.get('geodesic_distances', []), 3)} "
+                f"reward={np.round(rewards, 3)} "
                 f"sonar_max={np.round(env.sonar.max(axis=1), 0)} "
                 f"collision={env.last_collision_flags} coll={info['collisions']} "
                 f"parked={info['parked'].astype(int)} stuck={info['stuck'].astype(int)} "
