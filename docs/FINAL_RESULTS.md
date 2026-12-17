@@ -199,6 +199,21 @@ wall4 主要是碰撞来源（压平/删除碰撞降约 3.6–4.0/局），succe
 
 两个不同出生点批次在 2000 步下都达到 86.7% 全队成功；配对批次 26 个成功局里 18 局超过 1000 步才完成（最晚 1927 步）。剩余失败主要是 0 台到达、`recovery_events=0` 的 no-trail 死角（无首车到达→信息素脱困不触发）。详见 `docs/MAXSTEPS_ABLATION.md`。
 
+### 5.7 2000 步上限权重选优与参考仓公平对比（2026-12-17）
+
+同一 seed-0 的 30 局墙位/出生点，`NAV_MAX_STEPS=2000`，P7 规则开启（参考仓关闭规则，用自身 11 维参考观测）：
+
+| 方法 | success | arrived | collisions/局 | steps |
+|---|---|---|---|---|
+| **P4 final + P7 规则（2000 步最优权重）** | **96.7%（29/30）** | **99.3%** | **9.83** | **1033.0** |
+| P5 best + P7 规则 | 86.7% | 92.0% | 10.17 | 1076.5 |
+| P1.3 best + P7 规则 | 83.3% | 96.7% | 12.73 | 1135.2 |
+| 参考仓 actor（无规则） | 63.3% | 90.7% | 46.93 | 1163.5 |
+| P4 final 纯策略（关闭规则） | 13.3% | 42.7% | 44.43 | 1845.3 |
+
+- 2000 步上限下最优权重是 **`models/p4/final.pt`**；唯一失败局 ep9 为 4 台到达、car1 停在 0.222 m。
+- 公平性：完整系统（含手写执行层）明显优于参考仓；但若双方都关闭手写规则做纯策略对比，我们的 P4 网络单独只有 13.3%，不如参考仓 63.3% —— 因为 P4/P1 训练时规则层一直开启，纯网络未学会独立导航。详见 `docs/RESULTS_2000.md`。
+
 ---
 
 ## 6. 行为观察与局限
@@ -256,6 +271,7 @@ NAV_MODE=eval_ref NAV_REFERENCE_OBS=1 NAV_REF_EPISODES=10 \
 | `docs/FAILURE_ANALYSIS.md` | P1.3 vs P5 30 局配对诊断、失败车共性与环境可达性分析；第 6 节 P7 规则优化 |
 | `docs/WALL4_ABLATION.md` | 右下角斜墙 wall4 压平/删除消融（P5+P7，30 局严格配对） |
 | `docs/MAXSTEPS_ABLATION.md` | MAX_STEPS 1000→2000 时间上限消融（P5+P7，脚本/无脚本两批各 30 局） |
+| `docs/RESULTS_2000.md` | 2000 步上限权重选优：**P4 final 最佳**（96.7% success）+ 参考仓公平对比 + 纯策略对照 |
 | `logs/diag_p1_30.jsonl`、`logs/diag_p5_30.jsonl` | 30 局逐车诊断数据（`NAV_MODE=diagnose`） |
 | `logs/diag_failure_features.png`、`logs/diag_*_trajectories.png` | 失败特征图与逐局轨迹图 |
 | `tools/analyze_diagnose.py`、`tools/plot_diagnose.py` | 诊断分析与绘图脚本 |

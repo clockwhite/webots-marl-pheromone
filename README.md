@@ -108,6 +108,8 @@ MAPPO 用共享 actor（22 维局部观测）+ 集中 critic（5×22 联合观�
 
 > **P5 测地距离势场奖励**（`NAV_GEODESIC=1` 开启；默认 0 保持 P1.3 原行为，`distance_field.py`）：用目标点 Dijkstra 测地距离 `d_geo` 的势能差替代直线进度，并加离墙 <7cm 线性扣分。500k 训练后独立 10 局：`models/p5/best.pt` **30%/68%/8.2/907/0.291**；30 局配对诊断：P5 46.7%/81.3%/8.07/885.5/0.348，P1.3 40.0%/84.0%/10.90/879.8/0.360（P5 success 与碰撞更好，arrived/代理分略低）。详见 `docs/FINAL_RESULTS.md` 5.3 与 `docs/FAILURE_ANALYSIS.md`。
 
+> **2000 步上限结论（2026-12-17）**：`NAV_MAX_STEPS=2000` 下最优权重是 **`models/p4/final.pt` + P7 规则 + `NAV_GEODESIC=0`**：30 局 seed-0 配对 **success 96.7% / arrived 99.3% / collisions 9.83 / steps 1033**；同协议参考仓 actor（无规则）为 63.3% / 90.7% / 46.93 / 1163.5。若关闭手写规则做纯策略对比，P4 单独网络只有 13.3% / 42.7% / 44.43（不如参考仓）；完整说明与复现命令见 `docs/RESULTS_2000.md`。
+
 ### 3.3 评估 / 看效果
 
 ```bash
