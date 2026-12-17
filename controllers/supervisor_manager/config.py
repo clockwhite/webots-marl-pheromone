@@ -48,6 +48,9 @@ ROBOT_ROBOT_COLLISION_DIST = 0.080  # 两机身半径之和略留余量
 ARENA_INNER_HALF = 1.0  # RectangleArena 2×2，边界墙内表面在 ±1.0
 WALL_HALF_X = 0.2  # Wall size 0.4 0.01 0.3
 WALL_HALF_Y = 0.005
+# 消融：右下角斜墙 wall4（原 world 中 rotation 30°）
+# normal=原始斜墙；flat=压平为水平（yaw=0，仍保留在右下）；remove=移到场地外
+WALL4_MODE = os.environ.get("NAV_WALL4_MODE", "normal").strip().lower()
 
 # ---------------------------------------------------------------- 奖励
 # P1.3：回到 500k 基线的最简奖励，避免“站着不动”成为局部最优。

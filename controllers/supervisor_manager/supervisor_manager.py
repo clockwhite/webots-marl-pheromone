@@ -119,6 +119,23 @@ class EpuckEnv:
         self.final_blocked = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
 
         self._refresh_nodes()
+        self.initial_wall_rotations = [
+            wall.getField("rotation").getSFRotation() for wall in self.walls
+        ]
+        # 配对消融：从 JSONL 读取每局的墙位/出生点（避免不同墙型导致出生采样 RNG 分叉）
+        self.script_episodes = []
+        script_path = os.environ.get("NAV_EPISODE_SCRIPT", "").strip()
+        if script_path:
+            if not os.path.isabs(script_path):
+                script_path = os.path.join(C.PROJECT_ROOT, script_path)
+            with open(script_path, "r", encoding="utf-8") as f:
+                self.script_episodes = [
+                    json.loads(line) for line in f if line.strip()
+                ]
+            print(
+                f"[env] episode_script={script_path} episodes={len(self.script_episodes)}",
+                flush=True,
+            )
         self._init_comm()
         self._flush_receivers()
 
@@ -195,12 +212,22 @@ class EpuckEnv:
 
         # 手动重置，不用 simulationReset：后者会把 e-puck 控制器的
         # receiver 状态一起重置，导致后续动作发不到机器人。
-        self._randomize_walls()
+        script_record = None
+        if self.script_episodes:
+            script_record = self.script_episodes[
+                (self.episode - 1) % len(self.script_episodes)
+            ]
+            self._apply_script_episode(script_record)
+        else:
+            self._randomize_walls()
         wall_geometry = self._wall_geometry()
         self.wall_geometry = wall_geometry
         self.pheromone.reset(wall_geometry)
         self.goal_field.reset(wall_geometry, (C.GOAL_X, C.GOAL_Y))
-        positions = self._sample_spawn_positions(wall_geometry)
+        if script_record is not None:
+            positions = np.asarray(script_record["spawn"], dtype=np.float32)
+        else:
+            positions = self._sample_spawn_positions(wall_geometry)
         for i, robot in enumerate(self.robots):
             robot.getField("translation").setSFVec3f(
                 [float(positions[i, 0]), float(positions[i, 1]), 0.0]
@@ -258,7 +285,27 @@ class EpuckEnv:
             x = float(self.rng.choice(xs))
             wall.getField("translation").setSFVec3f([x, float(y), 0.0])
             wall_xy.append((x, float(y)))
+        # 消融实验只针对右下角 wall4（原 world 中的斜墙）；normal 不做额外修改
+        if C.WALL4_MODE == "flat":
+            self.walls[4].getField("rotation").setSFRotation([0.0, 0.0, 1.0, 0.0])
+        elif C.WALL4_MODE == "remove":
+            self.walls[4].getField("translation").setSFVec3f([5.0, 5.0, 0.0])
+            wall_xy[4] = (5.0, 5.0)
         return np.asarray(wall_xy, dtype=np.float32)
+
+    def _apply_script_episode(self, record):
+        """按 script 的 walls/spawn 摆放，并叠加 WALL4_MODE 消融。"""
+        for wall, w, rot in zip(
+            self.walls, record["walls"], self.initial_wall_rotations
+        ):
+            wall.getField("translation").setSFVec3f(
+                [float(w[0]), float(w[1]), 0.0]
+            )
+            wall.getField("rotation").setSFRotation([float(v) for v in rot])
+        if C.WALL4_MODE == "flat":
+            self.walls[4].getField("rotation").setSFRotation([0.0, 0.0, 1.0, 0.0])
+        elif C.WALL4_MODE == "remove":
+            self.walls[4].getField("translation").setSFVec3f([5.0, 5.0, 0.0])
 
     def _wall_geometry(self):
         """Return [(x, y, yaw, half_x, half_y)] for the 7 walls."""

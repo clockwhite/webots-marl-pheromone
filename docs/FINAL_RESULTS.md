@@ -176,6 +176,18 @@ C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
 
 P1 新增成功 6 局（失 2 局远掉队）、P5 新增成功 5 局且无丢失；近终点失败车 P1 6→1、P5 9→5，到达后丢 1→0。远掉队（最终 ≥0.60 m：P1 15、P5 11）和无首车到达时信息素脱困不触发（P5 ep9）仍是主要剩余问题。日志：`logs/diag_p1_p7_30.jsonl`、`logs/diag_p5_p7_30.jsonl`、`logs/diag_p7_analysis.txt`。
 
+### 5.5 右下角斜墙 wall4 消融（P5+P7，30 局严格配对）
+
+同一套墙位/出生点下（`NAV_EPISODE_SCRIPT`，两臂 30/30 完全一致）：
+
+| wall4 模式 | success | arrived | collisions | steps | 代理 score |
+|---|---|---|---|---|---|
+| normal（原始 30° 斜墙） | 30.0% | 68.0% | 11.13 | 942.6 | 0.283 |
+| flat（压平 yaw=0） | 30.0% | 68.0% | **7.17** | 928.3 | 0.286 |
+| remove（删除） | 33.3% | 69.3% | **7.53** | 922.9 | **0.293** |
+
+wall4 主要是碰撞来源（压平/删除碰撞降约 3.6–4.0/局），success/arrived 只有 0~+1 局变化；远掉队仍占失败主体。详见 `docs/WALL4_ABLATION.md`。
+
 ---
 
 ## 6. 行为观察与局限
@@ -230,7 +242,8 @@ NAV_MODE=eval_ref NAV_REFERENCE_OBS=1 NAV_REF_EPISODES=10 \
 | `logs/p1_fixed_eval/eval_standalone.csv` | 修复后 10 局评估（20%/76%/13.4/935/0.317） |
 | `logs/ref_fixed_eval/eval_reference.csv` | 修复后参考仓 10 局（20%/76%/52.1/889/0.326） |
 | `docs/CODE_REVIEW.md` | 代码审查 19 条问题与修复记录 |
-| `docs/FAILURE_ANALYSIS.md` | P1.3 vs P5 30 局配对诊断、失败车共性与环境可达性分析 |
+| `docs/FAILURE_ANALYSIS.md` | P1.3 vs P5 30 局配对诊断、失败车共性与环境可达性分析；第 6 节 P7 规则优化 |
+| `docs/WALL4_ABLATION.md` | 右下角斜墙 wall4 压平/删除消融（P5+P7，30 局严格配对） |
 | `logs/diag_p1_30.jsonl`、`logs/diag_p5_30.jsonl` | 30 局逐车诊断数据（`NAV_MODE=diagnose`） |
 | `logs/diag_failure_features.png`、`logs/diag_*_trajectories.png` | 失败特征图与逐局轨迹图 |
 | `tools/analyze_diagnose.py`、`tools/plot_diagnose.py` | 诊断分析与绘图脚本 |
