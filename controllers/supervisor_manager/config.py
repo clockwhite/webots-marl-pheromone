@@ -35,7 +35,7 @@ SONAR_BIN_THRESHOLD = 0.6  # 仅在 BINARIZE_SONAR 时生效，对应归一化�
 REFERENCE_OBS = os.environ.get("NAV_REFERENCE_OBS", "0") == "1"
 
 # ---------------------------------------------------------------- Episode
-MAX_STEPS = int(os.environ.get("NAV_MAX_STEPS", "1000"))  # 32 ms/步：1000≈32 s，2000≈64 s
+MAX_STEPS = int(os.environ.get("NAV_MAX_STEPS", "2000"))  # 32 ms/步：2000≈64 s（最终解法）；1000≈32 s（参考仓设置）
 # 几何依据：e-puck 机身半径 0.037 m，5 台的紧致排布最小容器半径约 0.10 m；
 # 目标距边界只有 0.1 m，0.18 m 截断后仍有约 0.08 m² 可用面积，足够 5 台腾挪。
 ARRIVE_RADIUS = 0.18  # m

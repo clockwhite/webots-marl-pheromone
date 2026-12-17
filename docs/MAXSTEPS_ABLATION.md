@@ -2,7 +2,7 @@
 
 - 日期：2026-12-17
 - 模型/规则 baseline：`models/p5/best.pt`、`NAV_GEODESIC=1`、P7 规则层、`NAV_WALL4_MODE=normal`（原始斜墙）
-- 改动：`config.py` 的 `MAX_STEPS` 支持 `NAV_MAX_STEPS` 覆盖（默认仍为 1000）
+- 改动：`config.py` 的 `MAX_STEPS` 支持 `NAV_MAX_STEPS` 覆盖（**当前默认 2000，最终解法**；`NAV_MAX_STEPS=1000` 可复现与参考仓一致的旧设置）
 - 测试方式：`NAV_MODE=diagnose`，每个设置 30 局；同一批次内墙位和出生点完全相同（脚本批次 30/30 一致；无脚本 seed-0 批次 30/30 一致）
 - 原始数据：
   - 配对脚本批次 1000 步：`logs/diag_p5_abl_normal_30.jsonl`

@@ -7,6 +7,7 @@
   - 30 局，`NAV_SEED=0`，四组运行的 30 局墙位和出生点完全相同（已逐局校验）
   - 成功判定：5 台全部在目标 0.18 m 内并保持 3 步；碰撞判定：几何碰撞（墙/场地边界/机器人间距）；确定性策略
 - 最优权重：**`models/p4/final.pt`**（P4 从 P1.3 best 续训 200k 的 final），配合默认 P7 规则层和 `NAV_GEODESIC=0`
+- **最终解法（2026-12-17 确认）**：`models/p4/final.pt` + P7 规则层 + 2000 步上限 + wall4 normal + `NAV_GEODESIC=0`。多种子 80 局 success **93.8%**（95% CI 86.2–97.3%）、arrived 96.8%、collisions 10.65/局、steps 1036.8；同协议参考仓 actor 55.0% / 87.5% / 46.02 / 1270.2（见第 4 节）。
 - 参考仓策略：`nav_task-main/juji-chanjing - dongtai/controllers/supervisor_manager/models/saved/sac_mid/actor_sac`
   - 使用参考仓 11 维观测约定（`NAV_MODE=eval_ref`、`NAV_REFERENCE_OBS=1`）
   - 关闭我们所有手写规则层（`run_reference_eval` 强制关闭 recovery/final approach/parking）
@@ -70,4 +71,29 @@ NAV_MODE=diagnose NAV_MODEL_PATH=models/p4/final.pt NAV_EVAL_EPISODES=30 \
 - `logs/diag_p4_pure_2000_30.jsonl`
 - `logs/compare_2000_candidates.txt`、`logs/compare_2000_pure.txt`
 
-注：`config.py` 的 `MAX_STEPS` 默认仍为 1000（与参考仓一致），2000 步通过 `NAV_MAX_STEPS=2000` 启用。
+注：`config.py` 的 `MAX_STEPS` 默认已改为 **2000**（最终解法）；`NAV_MAX_STEPS=1000` 可复现与参考仓一致的旧设置。`run_gui.bat` 也已切到 `models/p4/final.pt` + `NAV_MAX_STEPS=2000` + `NAV_GEODESIC=0`。
+
+## 4. 多种子复核（最终解法确认）
+
+seed 0 沿用已有 30 局，seed 1–5 各 10 局，共 **80 局/方法**；每个 seed 内 P4 与参考仓使用同一随机流（同墙位/出生点）。数据在 `logs/multiseed/`，汇总脚本 `tools/summarize_multiseed.py`，输出 `logs/multiseed_summary.txt`。
+
+| seed | 方法 | n | success（Wilson 95% CI） | arrived | collisions/局 | steps |
+|---|---|---|---|---|---|---|
+| 0 | P4+P7 | 30 | 96.7%（83.3–99.4%） | 99.3% | 9.83 | 1033.0 |
+| 0 | ref | 30 | 63.3%（45.5–78.1%） | 90.7% | 46.93 | 1163.5 |
+| 1 | P4+P7 | 10 | 100.0%（72.2–100%） | 100.0% | 8.30 | 974.5 |
+| 1 | ref | 10 | 40.0%（16.8–68.7%） | 88.0% | 28.80 | 1404.5 |
+| 2 | P4+P7 | 10 | 90.0%（59.6–98.2%） | 90.0% | 9.80 | 1080.4 |
+| 2 | ref | 10 | 50.0%（23.7–76.3%） | 88.0% | 62.50 | 1454.7 |
+| 3 | P4+P7 | 10 | 80.0%（49.0–94.3%） | 88.0% | 13.70 | 1215.2 |
+| 3 | ref | 10 | 60.0%（31.3–83.2%） | 84.0% | 65.30 | 1254.3 |
+| 4 | P4+P7 | 10 | 100.0%（72.2–100%） | 100.0% | 9.00 | 850.0 |
+| 4 | ref | 10 | 40.0%（16.8–68.7%） | 84.0% | 26.80 | 1429.0 |
+| 5 | P4+P7 | 10 | 90.0%（59.6–98.2%） | 98.0% | 14.90 | 1075.4 |
+| 5 | ref | 10 | 60.0%（31.3–83.2%） | 84.0% | 44.00 | 1129.0 |
+| **合并** | **P4+P7** | **80** | **93.8%（86.2–97.3%）** | **96.8%** | **10.65（±2.24）** | **1036.8** |
+| **合并** | **ref** | **80** | **55.0%（44.1–65.4%）** | **87.5%** | **46.02（±14.00）** | **1270.2** |
+
+- 配对 80 局：success 不一致对中 P4-only **33** 局、ref-only **2** 局；collisions 67/80 局 P4 更低（1 局相同、12 局更高），平均每局少 35.38 次。
+- P4+P7 的 5 个失败局（共 80 局）：seed0 ep9（4/5 到达，一台 0.22 m）、seed2 ep9（0/5 到达，`recovery_events=0`，no-trail 死角）、seed3 ep4（0/5，`recovery_events=0`）、seed3 ep10（4/5，一台 0.37 m）、seed5 ep7（4/5，一台 0.86 m、碰撞 71）。
+- 结论：**P4 final + P7 规则在 2000 步上限下的多种子 success 93.8%，确认属于 90%+ 级别**，选定为最终解法；剩余失败仍是少量 no-trail 死角和 4/5 近终点掉队，没有系统性环境不可达。

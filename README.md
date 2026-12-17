@@ -108,7 +108,7 @@ MAPPO 用共享 actor（22 维局部观测）+ 集中 critic（5×22 联合观�
 
 > **P5 测地距离势场奖励**（`NAV_GEODESIC=1` 开启；默认 0 保持 P1.3 原行为，`distance_field.py`）：用目标点 Dijkstra 测地距离 `d_geo` 的势能差替代直线进度，并加离墙 <7cm 线性扣分。500k 训练后独立 10 局：`models/p5/best.pt` **30%/68%/8.2/907/0.291**；30 局配对诊断：P5 46.7%/81.3%/8.07/885.5/0.348，P1.3 40.0%/84.0%/10.90/879.8/0.360（P5 success 与碰撞更好，arrived/代理分略低）。详见 `docs/FINAL_RESULTS.md` 5.3 与 `docs/FAILURE_ANALYSIS.md`。
 
-> **2000 步上限结论（2026-12-17）**：`NAV_MAX_STEPS=2000` 下最优权重是 **`models/p4/final.pt` + P7 规则 + `NAV_GEODESIC=0`**：30 局 seed-0 配对 **success 96.7% / arrived 99.3% / collisions 9.83 / steps 1033**；同协议参考仓 actor（无规则）为 63.3% / 90.7% / 46.93 / 1163.5。若关闭手写规则做纯策略对比，P4 单独网络只有 13.3% / 42.7% / 44.43（不如参考仓）；完整说明与复现命令见 `docs/RESULTS_2000.md`。
+> **最终解法（2000 步上限，2026-12-17 确认）**：**`models/p4/final.pt` + P7 规则 + `NAV_GEODESIC=0` + 默认 `MAX_STEPS=2000`**。多种子 80 局（seed 0 30 局 + seed 1–5 各 10 局）**success 93.8%（95% CI 86.2–97.3%）/ arrived 96.8% / collisions 10.65 / steps 1036.8**；同协议参考仓 actor（无规则）为 55.0% / 87.5% / 46.02 / 1270.2。若关闭手写规则做纯策略对比，P4 单独网络只有 13.3% / 42.7% / 44.43（不如参考仓）；完整说明与复现命令见 `docs/RESULTS_2000.md`。`config.py` 的 `MAX_STEPS` 默认已改为 2000（`NAV_MAX_STEPS=1000` 可复现旧参考设置）。
 
 ### 3.3 评估 / 看效果
 
@@ -174,7 +174,7 @@ e-puck（robot_controller.py）
 | 奖励 | P1.3 简化版：`10×个体进度 + 0.6×到达 − 0.5×碰撞 − 0.01×时间`；团队/近墙/卡死/分散/成功 bonus 权重为 0（卡死仅用于日志和脱困触发） |
 | 到达半径 | 0.18 m（几何依据见 docs/P0_pheromone_plan.md；扩散场见 docs/P1_diffusion_field_plan.md） |
 | 成功 | 5 台全部在半径内并保持 3 步 |
-| 超时 | 1000 步（32 ms/步 ≈ 32 s） |
+| 超时 | 默认 2000 步（32 ms/步 ≈ 64 s；最终解法）；`NAV_MAX_STEPS=1000` 对应参考仓 32 s 设置 |
 | 碰撞 | 几何间距的上升沿（墙矩形 / 场地边界 / 机器人互撞），每台机器人每局计一次事件 |
 
 **P1 的 11 个额外维度**：
@@ -202,7 +202,7 @@ C(x)   = Σ_j A_j(t) / (1 + (d_geo(x,p_j) / L)^2)
 **P1.6 上方车位 A（默认启用，P7 两段式进位）**：4 个上方车位（`y=0.93`，`x=-0.15,-0.05,0.05,0.15`）+ 1 个下方车位（`(0, 0.75)`，最后一台专用）。前 4 台到达车先到车位正下方 `y=0.81`（仍在目标 0.18 m 圈内）对准，再垂直进位，避免横穿已停车排；第 5 台自动拿下方车位；被挡时倒车/旋转重试。`NAV_PARK_SLOTS=0` 可关闭。旧规则 10 局：30%/80%/14.0/905/0.339；**P7 规则 30 局配对：P1.3 53.3%/88.0%/10.47/851.4/0.382，P5 63.3%/87.3%/8.63/871.9/0.375**（详见 `docs/FAILURE_ANALYSIS.md` 第 6 节）。
 
 `config.py` 里几乎所有参数都能用环境变量覆盖，例如：
-`NAV_BINARIZE_SONAR=1`（复刻参考仓的 ±1 二值化）、`NAV_GEODESIC=0`（关闭测地势场奖励，回退直线距离）、`NAV_WALL_CLEARANCE_PENALTY`、`NAV_WALL4_MODE=normal|flat|remove`（右下角斜墙消融；`flat` 压平、`remove` 删除）、`NAV_EPISODE_SCRIPT`（配对消融用的固定墙位/出生点 JSONL）、`NAV_MAX_STEPS`（时间上限，默认 1000；2000 步消融见 `docs/MAXSTEPS_ABLATION.md`）、`NAV_EVAL_EVERY`、`NAV_RANDOM_STEPS`、`NAV_MAX_TRAIN_STEPS`、`NAV_LOG_DIR`、`NAV_MODEL_DIR`。
+`NAV_BINARIZE_SONAR=1`（复刻参考仓的 ±1 二值化）、`NAV_GEODESIC=0`（关闭测地势场奖励，回退直线距离）、`NAV_WALL_CLEARANCE_PENALTY`、`NAV_WALL4_MODE=normal|flat|remove`（右下角斜墙消融；`flat` 压平、`remove` 删除）、`NAV_EPISODE_SCRIPT`（配对消融用的固定墙位/出生点 JSONL）、`NAV_MAX_STEPS`（时间上限，**默认 2000**；`NAV_MAX_STEPS=1000` 复现参考仓设置；消融见 `docs/MAXSTEPS_ABLATION.md`）、`NAV_EVAL_EVERY`、`NAV_RANDOM_STEPS`、`NAV_MAX_TRAIN_STEPS`、`NAV_LOG_DIR`、`NAV_MODEL_DIR`。
 
 ## 6. 与参考仓的关键差异
 
