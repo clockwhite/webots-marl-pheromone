@@ -1,0 +1,144 @@
+========================================================================================
+### diag_p5_abl_normal_30.jsonl: 30 episodes (max_steps=2000)
+success=30.0% arrived=68.0% collisions=11.13 steps=942.6 score=0.378
+episodes: [(1, 0, 0, 1000), (2, 0, 3, 1000), (3, 0, 2, 1000), (4, 0, 3, 1000), (5, 1, 5, 626), (6, 0, 4, 1000), (7, 0, 0, 1000), (8, 1, 5, 865), (9, 0, 3, 1000), (10, 0, 4, 1000), (11, 0, 4, 1000), (12, 0, 3, 1000), (13, 0, 4, 1000), (14, 0, 0, 1000), (15, 0, 4, 1000), (16, 1, 5, 745), (17, 1, 5, 982), (18, 0, 4, 1000), (19, 0, 0, 1000), (20, 1, 5, 779), (21, 0, 4, 1000), (22, 1, 5, 831), (23, 1, 5, 838), (24, 1, 5, 659), (25, 0, 4, 1000), (26, 0, 0, 1000), (27, 1, 5, 954), (28, 0, 4, 1000), (29, 0, 3, 1000), (30, 0, 4, 1000)]
+
+-- environment sanity --
+spawn_reachable all: True
+spawn_free_cell all: False
+bad spawn cells: [(4, 3), (6, 1), (18, 4)]
+goal in free cell? (not stored; walls max y<=0.6)
+failed final cells unreachable: 0  not in free cell: 4
+arrived final cells unreachable: 0
+
+-- geometry / reachability (fine 120x120 grid, robot_radius inflation) --
+fine goal free all: True  fine spawn reachable all: True  fine final reachable all: True
+bad fine-grid cells: []
+start detour ratio (all cars): n=150 mean=1.146 median=1.126 p10=1.065 p90=1.272  max= 1.43
+start straight line crosses >=1 wall: 50.7%  >=2 walls: 14.0%
+distinct wall-count max on straight start-goal line: 3
+arrived count distribution: {0: 5, 2: 1, 3: 5, 4: 10, 5: 9}
+all arrived but not success (hold/timeout): []
+
+-- failed cars (final dist >= 0.18): 48 --
+episodes with failed cars: [1, 2, 3, 4, 6, 7, 9, 10, 11, 12, 13, 14, 15, 18, 19, 21, 25, 26, 28, 29, 30]
+failed per episode: {1: 5, 2: 2, 3: 3, 4: 2, 6: 1, 7: 5, 9: 2, 10: 1, 11: 1, 12: 2, 13: 1, 14: 5, 15: 1, 18: 1, 19: 5, 21: 1, 25: 1, 26: 5, 28: 1, 29: 2, 30: 1}
+robot index counts: {0: 8, 1: 10, 2: 8, 3: 9, 4: 13}
+final_dist: n=48 mean=0.896 median=0.940 p10=0.263 p90=1.425
+geo_dist: n=48 mean=1.014 median=1.032 p10=0.306 p90=1.635
+min_dist ever: n=48 mean=0.837 median=0.832 p10=0.263 p90=1.418
+start_dist: n=48 mean=1.372 median=1.469 p10=0.878 p90=1.750
+start_geo: n=48 mean=1.591 median=1.710 p10=0.978 p90=2.025
+start_detour (geo/euclid): n=48 mean=1.162 median=1.150 p10=1.083 p90=1.284
+  detour>=1.15: 50.0%  >=1.30: 10.4%
+start_line_walls (straight line hits): {0: 12, 1: 20, 2: 14, 3: 2}
+  >=1 wall: 75.0%  >=2 walls: 33.3%
+final_line_walls (straight line from final to goal hits): {0: 28, 1: 19, 2: 1}
+start_rank (0=farthest at spawn): {0: 19, 1: 11, 2: 7, 3: 6, 4: 5}
+fraction farthest-at-spawn: 39.6%
+ever_arrived (left goal later): 0
+min_dist < 0.18 (reached goal at least once): 0 (0.0%)
+  min_dist < 0.25: 10.4%
+  min_dist < 0.3: 12.5%
+  min_dist < 0.5: 27.1%
+  min_dist < 0.8: 41.7%
+  min_dist < 1.0: 70.8%
+recovery_counts: n=48 mean=0.938 median=0.000 p10=0.000 p90=3.000
+  recovery_counts==0: 54.2%  >=1: 45.8%  >=3: 16.7%
+stuck_counts: n=48 mean=226.583 median=168.500 p10=74.800 p90=481.400
+collision_counts: n=48 mean=3.583 median=1.000 p10=0.000 p90=8.500
+final_clearance: n=48 mean=0.240 median=0.207 p10=0.071 p90=0.411
+  clearance<0.038(contact): 4.2%  <0.06: 10.4%  >0.10: 81.2%
+final_nearest_other: n=48 mean=0.479 median=0.395 p10=0.150 p90=0.884
+path_length: n=48 mean=1.292 median=1.380 p10=0.362 p90=2.088
+tail_disp (last sampled points): n=48 mean=0.057 median=0.031 p10=0.000 p90=0.142
+spawn 5x5 bins (xbin,ybin)->count: {(0, 0): 5, (0, 1): 2, (0, 2): 1, (0, 3): 1, (1, 0): 3, (1, 2): 3, (1, 3): 3, (2, 0): 1, (2, 1): 2, (2, 2): 2, (3, 0): 5, (3, 1): 5, (3, 2): 3, (4, 0): 3, (4, 1): 5, (4, 2): 2, (4, 3): 2}
+slot assignments of failed: {-1: 48}
+reachable false: 0  free_cell false: 4
+final x range: -0.96 0.96  y range: -0.76 0.96
+final position 5x5 bins (xbin,ybin)->count: {(0, 0): 2, (0, 2): 2, (1, 1): 1, (1, 2): 5, (1, 4): 4, (2, 1): 2, (2, 2): 7, (2, 3): 5, (2, 4): 6, (3, 0): 1, (3, 1): 4, (3, 2): 4, (3, 3): 1, (4, 2): 2, (4, 3): 1, (4, 4): 1}
+final near boundary (|x|>0.9 or |y|>0.9): 12.5%
+final in upper half y>0: 58.3%  lower half y<=0: 41.7%
+failure bands: <0.30: 6  0.30-0.60: 8  >=0.60: 34
+
+-- failed vs arrived cars --
+recovery_counts: failed mean=0.94 median=0.00 | arrived mean=0.48 median=0.00
+stuck_counts: failed mean=226.58 median=168.50 | arrived mean=101.93 median=86.50
+collision_counts: failed mean=3.58 median=1.00 | arrived mean=1.59 median=0.00
+path_length: failed mean=1.29 median=1.38 | arrived mean=1.14 median=1.08
+start_dist: failed mean=1.37 median=1.47 | arrived mean=0.88 median=0.83
+start_geo: failed mean=1.59 median=1.71 | arrived mean=1.00 median=0.96
+start_detour: failed mean=1.16 median=1.15 | arrived mean=1.14 median=1.12
+start_line_walls: failed mean=1.12 median=1.00 | arrived mean=0.45 median=0.00
+========================================================================================
+### diag_p5_abl_normal_2000_30.jsonl: 30 episodes (max_steps=2000)
+success=86.7% arrived=86.7% collisions=9.17 steps=1263.7 score=0.420
+episodes: [(1, 0, 0, 2000), (2, 1, 5, 1190), (3, 1, 5, 1412), (4, 1, 5, 1074), (5, 1, 5, 588), (6, 1, 5, 992), (7, 1, 5, 1323), (8, 1, 5, 902), (9, 1, 5, 1555), (10, 1, 5, 1030), (11, 1, 5, 1282), (12, 1, 5, 1036), (13, 1, 5, 1424), (14, 1, 5, 1867), (15, 1, 5, 1066), (16, 1, 5, 757), (17, 1, 5, 969), (18, 1, 5, 530), (19, 0, 0, 2000), (20, 1, 5, 728), (21, 1, 5, 1028), (22, 1, 5, 1249), (23, 1, 5, 1289), (24, 1, 5, 650), (25, 1, 5, 1184), (26, 0, 0, 2000), (27, 0, 0, 2000), (28, 1, 5, 1927), (29, 1, 5, 1350), (30, 1, 5, 1509)]
+
+-- environment sanity --
+spawn_reachable all: True
+spawn_free_cell all: False
+bad spawn cells: [(4, 3), (6, 1), (18, 4)]
+goal in free cell? (not stored; walls max y<=0.6)
+failed final cells unreachable: 0  not in free cell: 8
+arrived final cells unreachable: 0
+
+-- geometry / reachability (fine 120x120 grid, robot_radius inflation) --
+fine goal free all: True  fine spawn reachable all: True  fine final reachable all: True
+bad fine-grid cells: []
+start detour ratio (all cars): n=150 mean=1.146 median=1.126 p10=1.065 p90=1.272  max= 1.43
+start straight line crosses >=1 wall: 50.7%  >=2 walls: 14.0%
+distinct wall-count max on straight start-goal line: 3
+arrived count distribution: {0: 4, 5: 26}
+all arrived but not success (hold/timeout): []
+
+-- failed cars (final dist >= 0.18): 20 --
+episodes with failed cars: [1, 19, 26, 27]
+failed per episode: {1: 5, 19: 5, 26: 5, 27: 5}
+robot index counts: {0: 4, 1: 4, 2: 4, 3: 4, 4: 4}
+final_dist: n=20 mean=1.157 median=1.102 p10=0.792 p90=1.683
+geo_dist: n=20 mean=1.335 median=1.274 p10=0.960 p90=1.960
+min_dist ever: n=20 mean=0.985 median=0.892 p10=0.557 p90=1.643
+start_dist: n=20 mean=1.152 median=1.082 p10=0.725 p90=1.695
+start_geo: n=20 mean=1.325 median=1.349 p10=0.794 p90=1.892
+start_detour (geo/euclid): n=20 mean=1.149 median=1.125 p10=1.082 p90=1.209
+  detour>=1.15: 45.0%  >=1.30: 5.0%
+start_line_walls (straight line hits): {0: 8, 1: 7, 2: 5}
+  >=1 wall: 60.0%  >=2 walls: 25.0%
+final_line_walls (straight line from final to goal hits): {0: 6, 1: 10, 2: 3, 3: 1}
+start_rank (0=farthest at spawn): {0: 4, 1: 4, 2: 4, 3: 4, 4: 4}
+fraction farthest-at-spawn: 20.0%
+ever_arrived (left goal later): 0
+min_dist < 0.18 (reached goal at least once): 0 (0.0%)
+  min_dist < 0.25: 0.0%
+  min_dist < 0.3: 5.0%
+  min_dist < 0.5: 5.0%
+  min_dist < 0.8: 35.0%
+  min_dist < 1.0: 70.0%
+recovery_counts: n=20 mean=0.000 median=0.000 p10=0.000 p90=0.000
+  recovery_counts==0: 100.0%  >=1: 0.0%  >=3: 0.0%
+stuck_counts: n=20 mean=614.450 median=387.500 p10=79.900 p90=1564.300
+collision_counts: n=20 mean=2.400 median=1.000 p10=0.000 p90=8.300
+final_clearance: n=20 mean=0.154 median=0.108 p10=0.037 p90=0.275
+  clearance<0.038(contact): 30.0%  <0.06: 40.0%  >0.10: 55.0%
+final_nearest_other: n=20 mean=0.537 median=0.466 p10=0.341 p90=0.836
+path_length: n=20 mean=1.292 median=1.094 p10=0.325 p90=2.143
+tail_disp (last sampled points): n=20 mean=0.012 median=0.006 p10=0.000 p90=0.030
+spawn 5x5 bins (xbin,ybin)->count: {(0, 0): 1, (1, 0): 1, (1, 1): 1, (1, 2): 2, (1, 3): 4, (2, 2): 2, (3, 0): 2, (3, 1): 3, (3, 2): 2, (4, 3): 2}
+slot assignments of failed: {-1: 20}
+reachable false: 0  free_cell false: 8
+final x range: -0.96 0.96  y range: -0.91 0.87
+final position 5x5 bins (xbin,ybin)->count: {(0, 0): 1, (0, 2): 2, (0, 3): 1, (1, 2): 1, (1, 4): 1, (2, 0): 1, (2, 2): 4, (2, 3): 1, (3, 0): 2, (3, 1): 4, (4, 2): 2}
+final near boundary (|x|>0.9 or |y|>0.9): 20.0%
+final in upper half y>0: 50.0%  lower half y<=0: 50.0%
+failure bands: <0.30: 0  0.30-0.60: 1  >=0.60: 19
+
+-- failed vs arrived cars --
+recovery_counts: failed mean=0.00 median=0.00 | arrived mean=0.82 median=1.00
+stuck_counts: failed mean=614.45 median=387.50 | arrived mean=130.52 median=99.50
+collision_counts: failed mean=2.40 median=1.00 | arrived mean=1.75 median=1.00
+path_length: failed mean=1.29 median=1.09 | arrived mean=1.43 median=1.45
+start_dist: failed mean=1.15 median=1.08 | arrived mean=1.02 median=0.98
+start_geo: failed mean=1.33 median=1.35 | arrived mean=1.17 median=1.16
+start_detour: failed mean=1.15 median=1.13 | arrived mean=1.15 median=1.13
+start_line_walls: failed mean=0.85 median=1.00 | arrived mean=0.64 median=0.00

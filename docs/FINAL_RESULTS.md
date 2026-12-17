@@ -188,6 +188,17 @@ P1 新增成功 6 局（失 2 局远掉队）、P5 新增成功 5 局且无丢�
 
 wall4 主要是碰撞来源（压平/删除碰撞降约 3.6–4.0/局），success/arrived 只有 0~+1 局变化；远掉队仍占失败主体。详见 `docs/WALL4_ABLATION.md`。
 
+### 5.6 时间上限消融：MAX_STEPS 1000 → 2000（P5+P7，30 局）
+
+| 批次（同局出生点/墙位） | MAX_STEPS | success | arrived | collisions | steps |
+|---|---|---|---|---|---|
+| 配对脚本（wall4 消融 baseline） | 1000 | 30.0% | 68.0% | 11.13 | 942.6 |
+| 配对脚本 | 2000 | **86.7%** | **86.7%** | 9.17 | 1263.7 |
+| 无脚本 seed-0（P5+P7 原 30 局） | 1000 | 63.3% | 87.3% | 8.63 | 871.9 |
+| 无脚本 seed-0 | 2000 | **86.7%** | **92.0%** | 10.17 | 1076.5 |
+
+两个不同出生点批次在 2000 步下都达到 86.7% 全队成功；配对批次 26 个成功局里 18 局超过 1000 步才完成（最晚 1927 步）。剩余失败主要是 0 台到达、`recovery_events=0` 的 no-trail 死角（无首车到达→信息素脱困不触发）。详见 `docs/MAXSTEPS_ABLATION.md`。
+
 ---
 
 ## 6. 行为观察与局限
@@ -244,6 +255,7 @@ NAV_MODE=eval_ref NAV_REFERENCE_OBS=1 NAV_REF_EPISODES=10 \
 | `docs/CODE_REVIEW.md` | 代码审查 19 条问题与修复记录 |
 | `docs/FAILURE_ANALYSIS.md` | P1.3 vs P5 30 局配对诊断、失败车共性与环境可达性分析；第 6 节 P7 规则优化 |
 | `docs/WALL4_ABLATION.md` | 右下角斜墙 wall4 压平/删除消融（P5+P7，30 局严格配对） |
+| `docs/MAXSTEPS_ABLATION.md` | MAX_STEPS 1000→2000 时间上限消融（P5+P7，脚本/无脚本两批各 30 局） |
 | `logs/diag_p1_30.jsonl`、`logs/diag_p5_30.jsonl` | 30 局逐车诊断数据（`NAV_MODE=diagnose`） |
 | `logs/diag_failure_features.png`、`logs/diag_*_trajectories.png` | 失败特征图与逐局轨迹图 |
 | `tools/analyze_diagnose.py`、`tools/plot_diagnose.py` | 诊断分析与绘图脚本 |

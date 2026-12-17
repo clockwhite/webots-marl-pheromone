@@ -84,13 +84,13 @@ def load(path):
     return rows
 
 
-def score(rows):
+def score(rows, max_steps=MAX_STEPS):
     arrived_frac = np.mean([np.mean(r["arrived"]) for r in rows])
     collisions = np.mean([r["collisions"] for r in rows])
     steps = np.mean([r["steps"] for r in rows])
     success = np.mean([r["success"] for r in rows])
     collision_score = arrived_frac * max(0.0, 1.0 - collisions / 5.0)
-    sc = 0.4 * arrived_frac + 0.4 * collision_score + 0.2 * max(0.0, 1.0 - steps / MAX_STEPS)
+    sc = 0.4 * arrived_frac + 0.4 * collision_score + 0.2 * max(0.0, 1.0 - steps / max_steps)
     return dict(
         success=success,
         arrived=arrived_frac,
@@ -170,10 +170,10 @@ def describe_list(values):
     )
 
 
-def analyze(name, rows):
+def analyze(name, rows, max_steps=MAX_STEPS):
     print("=" * 88)
-    print(f"### {name}: {len(rows)} episodes")
-    s = score(rows)
+    print(f"### {name}: {len(rows)} episodes (max_steps={max_steps})")
+    s = score(rows, max_steps)
     print(
         f"success={s['success'] * 100:.1f}% arrived={s['arrived'] * 100:.1f}% "
         f"collisions={s['collisions']:.2f} steps={s['steps']:.1f} score={s['score']:.3f}"
@@ -401,12 +401,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("paths", nargs="+")
     parser.add_argument("--paired", action="store_true")
+    parser.add_argument("--max-steps", type=int, default=MAX_STEPS)
     args = parser.parse_args()
     all_rows = []
     for p in args.paths:
         rows = load(p)
         all_rows.append((os.path.basename(p), rows))
-        analyze(os.path.basename(p), rows)
+        analyze(os.path.basename(p), rows, max_steps=args.max_steps)
     if args.paired and len(all_rows) == 2:
         paired(all_rows[0][1], all_rows[1][1], all_rows[0][0], all_rows[1][0])
 

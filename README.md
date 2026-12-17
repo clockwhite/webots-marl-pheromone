@@ -200,7 +200,7 @@ C(x)   = Σ_j A_j(t) / (1 + (d_geo(x,p_j) / L)^2)
 **P1.6 上方车位 A（默认启用，P7 两段式进位）**：4 个上方车位（`y=0.93`，`x=-0.15,-0.05,0.05,0.15`）+ 1 个下方车位（`(0, 0.75)`，最后一台专用）。前 4 台到达车先到车位正下方 `y=0.81`（仍在目标 0.18 m 圈内）对准，再垂直进位，避免横穿已停车排；第 5 台自动拿下方车位；被挡时倒车/旋转重试。`NAV_PARK_SLOTS=0` 可关闭。旧规则 10 局：30%/80%/14.0/905/0.339；**P7 规则 30 局配对：P1.3 53.3%/88.0%/10.47/851.4/0.382，P5 63.3%/87.3%/8.63/871.9/0.375**（详见 `docs/FAILURE_ANALYSIS.md` 第 6 节）。
 
 `config.py` 里几乎所有参数都能用环境变量覆盖，例如：
-`NAV_BINARIZE_SONAR=1`（复刻参考仓的 ±1 二值化）、`NAV_GEODESIC=0`（关闭测地势场奖励，回退直线距离）、`NAV_WALL_CLEARANCE_PENALTY`、`NAV_WALL4_MODE=normal|flat|remove`（右下角斜墙消融；`flat` 压平、`remove` 删除）、`NAV_EPISODE_SCRIPT`（配对消融用的固定墙位/出生点 JSONL）、`NAV_EVAL_EVERY`、`NAV_RANDOM_STEPS`、`NAV_MAX_TRAIN_STEPS`、`NAV_LOG_DIR`、`NAV_MODEL_DIR`。
+`NAV_BINARIZE_SONAR=1`（复刻参考仓的 ±1 二值化）、`NAV_GEODESIC=0`（关闭测地势场奖励，回退直线距离）、`NAV_WALL_CLEARANCE_PENALTY`、`NAV_WALL4_MODE=normal|flat|remove`（右下角斜墙消融；`flat` 压平、`remove` 删除）、`NAV_EPISODE_SCRIPT`（配对消融用的固定墙位/出生点 JSONL）、`NAV_MAX_STEPS`（时间上限，默认 1000；2000 步消融见 `docs/MAXSTEPS_ABLATION.md`）、`NAV_EVAL_EVERY`、`NAV_RANDOM_STEPS`、`NAV_MAX_TRAIN_STEPS`、`NAV_LOG_DIR`、`NAV_MODEL_DIR`。
 
 ## 6. 与参考仓的关键差异
 
