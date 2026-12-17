@@ -20,6 +20,7 @@
 """
 
 import csv
+import json
 import os
 import sys
 import time
@@ -96,6 +97,13 @@ class EpuckEnv:
         self.stuck_events = 0
         self.stuck_prev = np.zeros(C.NUM_ROBOTS, dtype=bool)
         self.arrived_once = np.zeros(C.NUM_ROBOTS, dtype=bool)
+        # 诊断/统计用（不影响策略）
+        self.arrival_steps = np.full(C.NUM_ROBOTS, -1, dtype=np.int32)
+        self.min_dist = np.full(C.NUM_ROBOTS, np.inf, dtype=np.float64)
+        self.recovery_counts = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
+        self.stuck_counts = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
+        self.collision_counts = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
+        self.spawn_positions = np.zeros((C.NUM_ROBOTS, 2), dtype=np.float64)
 
         # P1.4 信息素引导脱困状态机
         self.recovery_phase = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
@@ -167,6 +175,11 @@ class EpuckEnv:
         self.stuck_events = 0
         self.stuck_prev[:] = False
         self.arrived_once[:] = False
+        self.arrival_steps[:] = -1
+        self.min_dist[:] = np.inf
+        self.recovery_counts[:] = 0
+        self.stuck_counts[:] = 0
+        self.collision_counts[:] = 0
         self.recovery_phase[:] = 0
         self.recovery_timer[:] = 0
         self.recovery_events = 0
@@ -200,6 +213,10 @@ class EpuckEnv:
 
         positions_now = np.asarray(
             [robot.getPosition()[:2] for robot in self.robots], dtype=np.float64
+        )
+        self.spawn_positions = positions_now.copy()
+        self.min_dist = np.linalg.norm(
+            positions_now - np.array([C.GOAL_X, C.GOAL_Y]), axis=1
         )
         self.geo_distances = self._geodesic_distances(positions_now)
         self.best_dist = self.geo_distances.astype(np.float64).copy()
@@ -333,6 +350,7 @@ class EpuckEnv:
                     self.recovery_timer[i] = C.RECOVERY_REVERSE_STEPS
                     self.no_progress[i] = 0
                     self.recovery_events += 1
+                    self.recovery_counts[i] += 1
                 else:
                     continue
 
@@ -527,6 +545,11 @@ class EpuckEnv:
             [robot.getPosition()[:2] for robot in self.robots], dtype=np.float64
         )
         distances = np.linalg.norm(positions - goal, axis=1)
+        self.min_dist = np.minimum(self.min_dist, distances)
+        newly_arrived = (distances < C.ARRIVE_RADIUS) & (~self.arrived_once)
+        if np.any(newly_arrived):
+            first_arrivals = newly_arrived & (self.arrival_steps < 0)
+            self.arrival_steps[first_arrivals] = self.steps
         geo_distances = self._geodesic_distances(positions)
         self.geo_distances = geo_distances
         self.wall_clearances = np.array(
@@ -607,6 +630,7 @@ class EpuckEnv:
             collision_events = np.zeros(C.NUM_ROBOTS, dtype=np.float32)
         else:
             collision_events = self._collision_events(collision_flags)
+            self.collision_counts += (collision_events > 0).astype(np.int32)
 
         # ---- 停车锁存（默认关闭） ----
         if C.PARK_ON_ARRIVAL:
@@ -615,6 +639,7 @@ class EpuckEnv:
             self.parked = self.arrival_hold >= C.PARK_STEPS
             stuck = stuck & (~self.parked)
         self.stuck_flags = stuck.astype(np.float32)
+        self.stuck_counts += stuck.astype(np.int32)
 
         # ---- 时间尺度卡死事件计数（日志用） ----
         no_progress_stuck = (self.no_progress > 100) & (~self.parked)
@@ -644,6 +669,14 @@ class EpuckEnv:
             "recovery_events": self.recovery_events,
             "recovery_active": int(np.sum(self.recovery_phase > 0)),
             "slots": int(np.sum(self.slot_assignments >= 0)),
+            "arrival_steps": self.arrival_steps.copy(),
+            "min_dist": self.min_dist.copy(),
+            "recovery_counts": self.recovery_counts.copy(),
+            "stuck_counts": self.stuck_counts.copy(),
+            "collision_counts": self.collision_counts.copy(),
+            "slot_assignments": self.slot_assignments.copy(),
+            "slot_occupied": self.slot_occupied.copy(),
+            "ever_arrived": self.arrived_once.copy(),
         }
         self.prev_dist = distances
         self.prev_geo = geo_distances
@@ -1288,6 +1321,144 @@ def run_eval(env):
     env.close()
 
 
+def run_diagnose(env):
+    """评估并保存逐局/逐车诊断信息（JSONL），用于分析未到达车辆。"""
+    ensure_dir(C.LOG_DIR)
+    agent = SAC(C.OBS_DIM, C.ACTION_DIM, max_action=1.0, hidden=C.HIDDEN)
+    path = os.environ.get("NAV_MODEL_PATH", "").strip()
+    if path:
+        if not os.path.isabs(path):
+            path = os.path.join(C.PROJECT_ROOT, path)
+    else:
+        path = os.path.join(C.MODEL_DIR, "latest.pt")
+    if not os.path.exists(path):
+        raise FileNotFoundError(path)
+    import torch
+
+    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    if os.environ.get("NAV_ACTOR_ONLY", "0") == "1" or "critic_target" not in checkpoint:
+        agent.load_actor(path)
+    else:
+        agent.load(path)
+    print(f"[diag] loaded {path}", flush=True)
+
+    episodes = int(os.environ.get("NAV_EVAL_EPISODES", "10"))
+    out_path = os.environ.get("NAV_DIAG_PATH", "").strip()
+    if not out_path:
+        out_path = os.path.join(C.LOG_DIR, "diagnose.jsonl")
+    elif not os.path.isabs(out_path):
+        out_path = os.path.join(C.PROJECT_ROOT, out_path)
+    ensure_dir(os.path.dirname(out_path) or ".")
+    stride = max(1, int(os.environ.get("NAV_DIAG_STRIDE", "20")))
+    print(
+        f"[diag] episodes={episodes} geodesic={C.REWARD_GEODESIC} out={out_path}",
+        flush=True,
+    )
+
+    goal = np.array([C.GOAL_X, C.GOAL_Y], dtype=np.float64)
+    with open(out_path, "w", encoding="utf-8") as f:
+        for ep in range(episodes):
+            obs = env.reset()
+            while True:
+                actions = agent.choose_actions(obs, deterministic=True)
+                obs, _, done, info = env.step(actions)
+                if done:
+                    break
+
+            positions = np.asarray(
+                [robot.getPosition()[:2] for robot in env.robots],
+                dtype=np.float64,
+            )
+            walls = env.wall_geometry
+            spawn = env.spawn_positions
+            # 轨迹采样（每 stride 步一个点，保留终点）
+            trajectories = []
+            path_lengths = np.zeros(C.NUM_ROBOTS, dtype=np.float64)
+            for i in range(C.NUM_ROBOTS):
+                pts = env.trajectories[i]
+                arr = np.asarray(pts, dtype=np.float64) if pts else np.zeros((0, 2))
+                if len(arr) >= 2:
+                    path_lengths[i] = float(
+                        np.sum(np.linalg.norm(np.diff(arr[:, :2], axis=0), axis=1))
+                    )
+                sampled = arr[::stride, :2].tolist()
+                if len(arr) > 0:
+                    last = arr[-1, :2].tolist()
+                    if not sampled or not np.allclose(sampled[-1], last):
+                        sampled.append(last)
+                trajectories.append(sampled)
+
+            final_reachable = [
+                bool(env.goal_field.reachable(p[0], p[1])) for p in positions
+            ]
+            spawn_reachable = [
+                bool(env.goal_field.reachable(p[0], p[1])) for p in spawn
+            ]
+            final_free = [
+                bool(env.goal_field.in_free_cell(p[0], p[1])) for p in positions
+            ]
+            spawn_free = [
+                bool(env.goal_field.in_free_cell(p[0], p[1])) for p in spawn
+            ]
+            clearance = [
+                float(env._wall_clearance(p, walls)) for p in positions
+            ]
+            nearest_other = []
+            for i in range(C.NUM_ROBOTS):
+                others = [j for j in range(C.NUM_ROBOTS) if j != i]
+                nearest_other.append(
+                    float(np.min(np.linalg.norm(positions[others] - positions[i], axis=1)))
+                )
+
+            record = {
+                "episode": ep + 1,
+                "success": bool(info["success"]),
+                "steps": int(info["steps"]),
+                "collisions": int(info["collisions"]),
+                "first_success_step": int(info["first_success_step"]),
+                "stuck_events": int(info["stuck_events"]),
+                "recovery_events": int(info["recovery_events"]),
+                "slots": int(info["slots"]),
+                "walls": [list(map(float, w)) for w in walls],
+                "spawn": spawn.tolist(),
+                "final_positions": positions.tolist(),
+                "distances": info["distances"].tolist(),
+                "geodesic_distances": info["geodesic_distances"].tolist(),
+                "min_dist": info["min_dist"].tolist(),
+                "arrived": info["arrived"].tolist(),
+                "ever_arrived": info["ever_arrived"].tolist(),
+                "arrival_steps": info["arrival_steps"].tolist(),
+                "recovery_counts": info["recovery_counts"].tolist(),
+                "stuck_counts": info["stuck_counts"].tolist(),
+                "collision_counts": info["collision_counts"].tolist(),
+                "slot_assignments": info["slot_assignments"].tolist(),
+                "slot_occupied": info["slot_occupied"].tolist(),
+                "final_reachable": final_reachable,
+                "spawn_reachable": spawn_reachable,
+                "final_free_cell": final_free,
+                "spawn_free_cell": spawn_free,
+                "final_wall_clearance": clearance,
+                "final_nearest_other": nearest_other,
+                "path_lengths": path_lengths.tolist(),
+                "trajectories": trajectories,
+            }
+            f.write(json.dumps(record) + "\n")
+            f.flush()
+            print(
+                f"[diag] ep={record['episode']} success={int(record['success'])} "
+                f"steps={record['steps']} arrived={int(np.sum(info['arrived']))} "
+                f"dist={np.round(info['distances'], 2).tolist()} "
+                f"arr_steps={info['arrival_steps'].tolist()} "
+                f"rec={info['recovery_counts'].tolist()} "
+                f"stuck={info['stuck_counts'].tolist()} "
+                f"coll={info['collision_counts'].tolist()} "
+                f"reach={final_reachable}",
+                flush=True,
+            )
+    print(f"[diag] wrote {out_path}", flush=True)
+    env.close()
+
+
 def run_reference_eval(env):
     """加载参考仓的 actor 权重，用参考仓的观测约定直接实测。"""
     import torch
@@ -1471,6 +1642,8 @@ def main():
             smoke(env)
         elif mode == "eval":
             run_eval(env)
+        elif mode in ("diagnose", "diag"):
+            run_diagnose(env)
         elif mode in ("train_mappo", "mappo"):
             train_mappo(env)
         elif mode in ("eval_ref", "eval_reference"):

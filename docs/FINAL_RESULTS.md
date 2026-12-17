@@ -149,7 +149,7 @@ C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
     - 0.5 × 新碰撞事件 - 0.01
   ```
 - 时间特征 `no_progress` / `regret` 也改用 `d_geo`；观测仍是 22 维，网络结构不变。
-- 开关：`NAV_GEODESIC=0` 可退回直线距离；`NAV_WALL_CLEARANCE_PENALTY` 调近墙惩罚权重。
+- 开关：默认 `NAV_GEODESIC=0`（保持 P1.3 原行为）；P5 训练/评估用 `NAV_GEODESIC=1`，设 `NAV_WALL_CLEARANCE_PENALTY` 调近墙惩罚权重。
 - 单测：无墙时测地距离≈直线距离；横墙前方点会正确绕行（1.105 m → 1.424 m）；Webots 无渲染 20 步 smoke 通过。
 
 **训练与评估**（从零 500k 步、25k 随机预热、4上1下+三层、每 20k 3 局 eval，日志 `logs/p5/`、模型 `models/p5/`）：
@@ -159,7 +159,8 @@ C(x)   = max_j A_j(t) / (1 + (d_geo(x, p_j) / L)^2)
   - `final.pt`：10%/62%/10.5/973/0.253（`logs/p5_eval_final/`）；
   - `step_389652.pt`：30%/66%/12.6/928/0.278（`logs/p5_eval_389/`）；
   - `step_224855.pt`：10%/66%/14.0/997/0.265（`logs/p5_eval_224/`）。
-- 结论：**代理分 0.291 未超过 P1.3+4上1下 的 0.339**（arrived 68% < 80%）；但 collision 8.2 是所有 SAC 独立 10 局里最低的，说明测地势场+近墙惩罚确实改善了碰撞，远掉队（ep1/3/7/8/9 有 1–5 台没到）仍是瓶颈。训练内 3 局 100% 是小样本乐观值。P5 不替换最终模型，作为奖励设计消融保留。
+- 结论（10 局）：代理分 0.291 未超过 P1.3+4上1下 的 0.339（arrived 68% < 80%）；但 collision 8.2 是所有 SAC 独立 10 局里最低的。
+- **30 局配对诊断（2026-12-17，同墙位/同出生点，`NAV_MODE=diagnose`）**：P5 **46.7% / 81.3% / 8.07 / 885.5 / 0.348**，P1.3 **40.0% / 84.0% / 10.90 / 879.8 / 0.360**；P5 的 success 与碰撞更好，P1.3 的 arrived 与代理分略高，两者很接近；10 局里 P5 偏低主要是小样本 + ep9 全队 0 到达。失败车辆分析见 `docs/FAILURE_ANALYSIS.md`：所有失败车都出生在 y<0.2 的下半场（上半场 0/61 失败），右下区失败率约 51–54%；环境几何上 120×120 保守膨胀网格下 30/30 局所有出生点/终点位置均可达，不是环境不可完成。P5 仍不替换最终模型，作为奖励设计消融/替代保留。
 
 ---
 
@@ -215,6 +216,10 @@ NAV_MODE=eval_ref NAV_REFERENCE_OBS=1 NAV_REF_EPISODES=10 \
 | `logs/p1_fixed_eval/eval_standalone.csv` | 修复后 10 局评估（20%/76%/13.4/935/0.317） |
 | `logs/ref_fixed_eval/eval_reference.csv` | 修复后参考仓 10 局（20%/76%/52.1/889/0.326） |
 | `docs/CODE_REVIEW.md` | 代码审查 19 条问题与修复记录 |
+| `docs/FAILURE_ANALYSIS.md` | P1.3 vs P5 30 局配对诊断、失败车共性与环境可达性分析 |
+| `logs/diag_p1_30.jsonl`、`logs/diag_p5_30.jsonl` | 30 局逐车诊断数据（`NAV_MODE=diagnose`） |
+| `logs/diag_failure_features.png`、`logs/diag_*_trajectories.png` | 失败特征图与逐局轨迹图 |
+| `tools/analyze_diagnose.py`、`tools/plot_diagnose.py` | 诊断分析与绘图脚本 |
 | `runs/500k_baseline/` | 500k 基线归档 |
 | `runs/p1_wall_only/`、`runs/p1_ramp_failed/` | 失败实验归档 |
 

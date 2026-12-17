@@ -67,7 +67,7 @@ REWARD_TEAM_WORST_SCALE = 3.0  # 最远那台车的距离进度，5 台共享：
 # 用 Dijkstra 从目标点算出的绕墙最短距离 d_geo 替换直线距离；
 # 进度奖励 = (d_geo_prev - d_geo_curr) * SCALE（势能差，来回抵消，不刷分），
 # 最远车团队奖励与时间特征（no_progress/regret）也使用 d_geo。
-REWARD_GEODESIC = os.environ.get("NAV_GEODESIC", "1") == "1"
+REWARD_GEODESIC = os.environ.get("NAV_GEODESIC", "0") == "1"
 GEODESIC_GRID_SIZE = 60
 GEODESIC_HALF_EXTENT = 1.0
 # 靠近墙的负奖励：机器人中心到最近墙面的净距 < MARGIN 时线性扣分

@@ -143,3 +143,18 @@ class GoalDistanceField:
         return np.array(
             [self.distance(p[0], p[1]) for p in points], dtype=np.float64
         )
+
+    def reachable(self, x, y):
+        """True if the free grid cell containing (x, y) connects to the goal."""
+        row, col = self._cell(x, y)
+        if not self.free_mask[row, col]:
+            cell = self._nearest_free(row, col)
+            if cell is None:
+                return False
+            row, col = cell
+        return bool(math.isfinite(float(self.dist_grid[row, col])))
+
+    def in_free_cell(self, x, y):
+        """True if (x, y) itself lies in a free (non-inflated-wall) grid cell."""
+        row, col = self._cell(x, y)
+        return bool(self.free_mask[row, col])

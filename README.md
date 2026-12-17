@@ -106,7 +106,7 @@ MAPPO 用共享 actor（22 维局部观测）+ 集中 critic（5×22 联合观�
 
 > MAPPO 已完成 300k（202k 部分 + 98k resume）：3 局 eval 最好 0.293（280,832 步），独立 10 局 0%/28%/9.2/1000/0.112，多局 0 台到达；不稳定，不采用。日志/模型在 `logs/mappo_resume/`、`models/mappo_resume/`。最终仍是 P1.3 + 4上1下（0.339）；P4 `final.pt`（40%/76%/9.7/0.322）可作为替代。
 
-> **P5 测地距离势场奖励**（`NAV_GEODESIC=1` 默认开启，`distance_field.py`）：用目标点 Dijkstra 测地距离 `d_geo` 的势能差替代直线进度，并加离墙 <7cm 线性扣分。500k 训练后独立 10 局：`models/p5/best.pt` **30%/68%/8.2/907/0.291**（collision 最低，但 arrived 低于 P1.3，未替换最终模型）。详见 `docs/FINAL_RESULTS.md` 5.3。
+> **P5 测地距离势场奖励**（`NAV_GEODESIC=1` 开启；默认 0 保持 P1.3 原行为，`distance_field.py`）：用目标点 Dijkstra 测地距离 `d_geo` 的势能差替代直线进度，并加离墙 <7cm 线性扣分。500k 训练后独立 10 局：`models/p5/best.pt` **30%/68%/8.2/907/0.291**；30 局配对诊断：P5 46.7%/81.3%/8.07/885.5/0.348，P1.3 40.0%/84.0%/10.90/879.8/0.360（P5 success 与碰撞更好，arrived/代理分略低）。详见 `docs/FINAL_RESULTS.md` 5.3 与 `docs/FAILURE_ANALYSIS.md`。
 
 ### 3.3 评估 / 看效果
 
