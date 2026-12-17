@@ -97,12 +97,21 @@ RECOVERY_FORWARD_ACTION = 0.7
 RECOVERY_TURN_GAIN = 1.5
 RECOVERY_FRONT_SONAR_THRESHOLD = 300.0  # raw≈2.5 cm（旧值 1500≈1 cm，太晚）
 
-# P1.5 最后接近：距离 0.18–0.30 m 时低速朝目标对准并推进
+# P1.5 最后接近：距离 0.18–0.30 m 时朝目标对准并推进
+# P7：按剩余距离自适应速度（0.30 m 处约 0.55，0.18 m 处 0.25），并加入被挡后倒车/旋转脱困
 FINAL_APPROACH_ENABLED = os.environ.get("NAV_FINAL_APPROACH", "1") == "1"
 FINAL_APPROACH_RADIUS = 0.30
-FINAL_APPROACH_ACTION = 0.25
+FINAL_APPROACH_ACTION = float(os.environ.get("NAV_FINAL_APPROACH_ACTION", "0.55"))
+FINAL_APPROACH_NEAR_ACTION = float(
+    os.environ.get("NAV_FINAL_APPROACH_NEAR_ACTION", "0.25")
+)
 FINAL_APPROACH_TURN_GAIN = 2.0
 FINAL_APPROACH_FRONT_SONAR = 250.0  # raw≈2.8 cm（旧值 1000≈1.3 cm，太晚）
+# 被挡时：先倒车 REVERSE_STEPS 步，再原地旋转到 CYCLE 结束，循环
+FINAL_APPROACH_BLOCKED_CYCLE = 30
+FINAL_APPROACH_REVERSE_STEPS = 10
+FINAL_APPROACH_REVERSE_ACTION = 0.5
+FINAL_APPROACH_SPIN_ACTION = 0.6
 
 # P1.6 上方车位 A：已到达车开到目标上方一行 5 个车位再停，避免堵住下方进场路线
 PARK_SLOTS_ENABLED = os.environ.get("NAV_PARK_SLOTS", "1") == "1"
@@ -121,6 +130,15 @@ PARK_SLOT_FORWARD_GAIN = 4.0
 PARK_SLOT_MAX_FORWARD = 0.35
 PARK_SLOT_TURN_GAIN = 2.0
 PARK_SLOT_FRONT_SONAR = 400.0  # raw≈1.9 cm（旧值 2000≈0.6 cm，等于贴脸）
+# P7：上方车位先从车位正下方 y=0.81（仍在目标 0.18 m 圈内）对准再垂直进位，
+# 避免从侧面横穿已停车排被卡住；被挡时倒车+旋转重试
+PARK_SLOT_STAGING_Y = 0.81
+PARK_SLOT_STAGE_TOLERANCE = 0.02
+PARK_SLOT_STAGE_X_TOLERANCE = 0.05
+PARK_SLOT_BLOCKED_CYCLE = 30
+PARK_SLOT_REVERSE_STEPS = 10
+PARK_SLOT_REVERSE_ACTION = 0.4
+PARK_SLOT_SPIN_ACTION = 0.6
 
 # ---------------------------------------------------------------- 信息素扩散场（P1）
 # 每个轨迹点贡献 A_j(t) / (1 + (d/L)^2)；

@@ -113,6 +113,10 @@ class EpuckEnv:
         # P1.6 上方车位
         self.slot_assignments = np.full(C.NUM_ROBOTS, -1, dtype=np.int32)
         self.slot_occupied = np.zeros(len(C.PARK_SLOTS), dtype=bool)
+        # P7：车位两段式进位 + 被挡重试状态
+        self.slot_staged = np.zeros(C.NUM_ROBOTS, dtype=bool)
+        self.slot_blocked = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
+        self.final_blocked = np.zeros(C.NUM_ROBOTS, dtype=np.int32)
 
         self._refresh_nodes()
         self._init_comm()
@@ -185,6 +189,9 @@ class EpuckEnv:
         self.recovery_events = 0
         self.slot_assignments[:] = -1
         self.slot_occupied[:] = False
+        self.slot_staged[:] = False
+        self.slot_blocked[:] = 0
+        self.final_blocked[:] = 0
 
         # 手动重置，不用 simulationReset：后者会把 e-puck 控制器的
         # receiver 状态一起重置，导致后续动作发不到机器人。
@@ -407,6 +414,7 @@ class EpuckEnv:
             delta = goal - np.asarray(position[:2], dtype=np.float64)
             distance = float(np.linalg.norm(delta))
             if distance <= C.ARRIVE_RADIUS or distance > C.FINAL_APPROACH_RADIUS:
+                self.final_blocked[i] = 0
                 continue
 
             yaw = self._heading(robot) * np.pi
@@ -418,20 +426,41 @@ class EpuckEnv:
                 np.clip(C.FINAL_APPROACH_TURN_GAIN * theta, -1.0, 1.0)
             )
 
+            # 距离越远走得越快：0.30 m 处 FINAL_APPROACH_ACTION，0.18 m 处 NEAR_ACTION
+            frac = float(
+                np.clip(
+                    (distance - C.ARRIVE_RADIUS)
+                    / max(C.FINAL_APPROACH_RADIUS - C.ARRIVE_RADIUS, 1e-6),
+                    0.0,
+                    1.0,
+                )
+            )
+            forward = C.FINAL_APPROACH_NEAR_ACTION + frac * (
+                C.FINAL_APPROACH_ACTION - C.FINAL_APPROACH_NEAR_ACTION
+            )
+
             front = max(self.sonar[i][0], self.sonar[i][7])
             if front > C.FINAL_APPROACH_FRONT_SONAR:
-                actions[i] = [
-                    float(np.clip(-turn, -1.0, 1.0)),
-                    float(np.clip(turn, -1.0, 1.0)),
-                ]
+                # 被挡：先倒车，再原地旋转；不再原地不动
+                self.final_blocked[i] += 1
+                phase = int(self.final_blocked[i]) % C.FINAL_APPROACH_BLOCKED_CYCLE
+                if phase < C.FINAL_APPROACH_REVERSE_STEPS:
+                    rev = C.FINAL_APPROACH_REVERSE_ACTION
+                    actions[i] = [-rev, -rev]
+                else:
+                    spin_dir = 1.0 if (turn >= 0.0 or abs(turn) < 0.1) else -1.0
+                    if abs(turn) < 0.1:
+                        spin_dir = 1.0 if phase % 2 == 0 else -1.0
+                    spin = spin_dir * C.FINAL_APPROACH_SPIN_ACTION
+                    actions[i] = [
+                        float(np.clip(-spin, -1.0, 1.0)),
+                        float(np.clip(spin, -1.0, 1.0)),
+                    ]
             else:
+                self.final_blocked[i] = 0
                 actions[i] = [
-                    float(
-                        np.clip(C.FINAL_APPROACH_ACTION - turn, -1.0, 1.0)
-                    ),
-                    float(
-                        np.clip(C.FINAL_APPROACH_ACTION + turn, -1.0, 1.0)
-                    ),
+                    float(np.clip(forward - turn, -1.0, 1.0)),
+                    float(np.clip(forward + turn, -1.0, 1.0)),
                 ]
 
     def _assign_slots(self):
@@ -469,6 +498,8 @@ class EpuckEnv:
             )
             self.slot_assignments[i] = best
             self.slot_occupied[best] = True
+            self.slot_staged[i] = False
+            self.slot_blocked[i] = 0
 
     def _apply_parking_slots(self, actions):
         """P1.6：已到达车按最近空车位分配，P 控制开到目标上方一行后停住。"""
@@ -481,21 +512,50 @@ class EpuckEnv:
             if slot < 0:
                 continue
 
-            target = np.array(C.PARK_SLOTS[slot], dtype=np.float64)
+            slot_target = np.array(C.PARK_SLOTS[slot], dtype=np.float64)
             position = np.asarray(robot.getPosition()[:2], dtype=np.float64)
-            delta = target - position
-            distance = float(np.linalg.norm(delta))
             goal_distance = float(np.linalg.norm(position - goal))
+            slot_distance = float(np.linalg.norm(slot_target - position))
 
             # 只有“到车位”和“在目标 0.18 m 内”同时满足才停；
             # 否则继续朝车位走，避免停在 0.18 m 外被永久跳过。
             if (
-                distance < C.PARK_SLOT_TOLERANCE
+                slot_distance < C.PARK_SLOT_TOLERANCE
                 and goal_distance < C.ARRIVE_RADIUS
             ):
                 actions[i] = [0.0, 0.0]
+                self.slot_blocked[i] = 0
                 continue
 
+            # 上方车位两段式：先到车位正下方的 staging 点（仍在 0.18 m 内），
+            # 再垂直进位；避免横穿已停好的车位排。
+            target = slot_target
+            if slot < C.PARK_SLOT_UPPER_COUNT:
+                if (
+                    self.slot_staged[i]
+                    and position[1] < C.PARK_SLOT_STAGING_Y - 0.04
+                ):
+                    self.slot_staged[i] = False
+                if not self.slot_staged[i]:
+                    stage = np.array(
+                        [slot_target[0], C.PARK_SLOT_STAGING_Y], dtype=np.float64
+                    )
+                    already_above = (
+                        position[1] >= C.PARK_SLOT_STAGING_Y - 0.01
+                        and abs(position[0] - slot_target[0])
+                        <= C.PARK_SLOT_STAGE_X_TOLERANCE
+                    )
+                    if (
+                        already_above
+                        or np.linalg.norm(stage - position)
+                        < C.PARK_SLOT_STAGE_TOLERANCE
+                    ):
+                        self.slot_staged[i] = True
+                    else:
+                        target = stage
+
+            delta = target - position
+            distance = float(np.linalg.norm(delta))
             yaw = self._heading(robot) * np.pi
             cos_yaw, sin_yaw = np.cos(yaw), np.sin(yaw)
             body_x = cos_yaw * delta[0] + sin_yaw * delta[1]
@@ -508,11 +568,23 @@ class EpuckEnv:
 
             front = max(self.sonar[i][0], self.sonar[i][7])
             if front > C.PARK_SLOT_FRONT_SONAR:
-                actions[i] = [
-                    float(np.clip(-turn, -1.0, 1.0)),
-                    float(np.clip(turn, -1.0, 1.0)),
-                ]
+                # 被挡：先倒车，再原地旋转，循环重试
+                self.slot_blocked[i] += 1
+                phase = int(self.slot_blocked[i]) % C.PARK_SLOT_BLOCKED_CYCLE
+                if phase < C.PARK_SLOT_REVERSE_STEPS:
+                    rev = C.PARK_SLOT_REVERSE_ACTION
+                    actions[i] = [-rev, -rev]
+                else:
+                    spin_dir = 1.0 if (turn >= 0.0 or abs(turn) < 0.1) else -1.0
+                    if abs(turn) < 0.1:
+                        spin_dir = 1.0 if phase % 2 == 0 else -1.0
+                    spin = spin_dir * C.PARK_SLOT_SPIN_ACTION
+                    actions[i] = [
+                        float(np.clip(-spin, -1.0, 1.0)),
+                        float(np.clip(spin, -1.0, 1.0)),
+                    ]
             else:
+                self.slot_blocked[i] = 0
                 actions[i] = [
                     float(np.clip(forward - turn, -1.0, 1.0)),
                     float(np.clip(forward + turn, -1.0, 1.0)),
